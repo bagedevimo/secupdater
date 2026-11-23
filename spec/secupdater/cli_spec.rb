@@ -61,6 +61,18 @@ RSpec.describe Secupdater::CLI::Commands::Run do
         ))
       end
 
+      context "with SECUPDATER_PROJECT_ID and SECUPDATER_TARGET_BRANCH too (e.g. run from a central project)" do
+        let(:env) { super().merge("SECUPDATER_PROJECT_ID" => "456", "SECUPDATER_TARGET_BRANCH" => "trunk") }
+
+        it "publishes to that project and branch instead" do
+          run_cli("--ecosystem=rubygems", "audit.json")
+
+          expect(Secupdater::Runner).to have_received(:new).with(hash_including(
+            publisher: have_attributes(project_id: "456", target_branch: "trunk")
+          ))
+        end
+      end
+
       context "outside a git checkout" do
         let(:git_head) { ["fatal: not a git repository\n", instance_double(Process::Status, success?: false)] }
 
@@ -117,6 +129,68 @@ RSpec.describe Secupdater::CLI::Commands::Run do
       it "exits non-zero" do
         expect_exit(1) { run_cli("--ecosystem=rubygems", "audit.json") }
       end
+    end
+  end
+end
+
+RSpec.describe Secupdater::CLI::Commands::Discover do
+  let(:out) { StringIO.new }
+  let(:err) { StringIO.new }
+  let(:env) { { "SECUPDATER_GITLAB_TOKEN" => "token" } }
+  let(:failures) { [] }
+  let(:discovery) { instance_double(Secupdater::Discovery::Gitlab, call: [], failures:) }
+
+  def run_cli(*arguments)
+    Dry::CLI.new(Secupdater::CLI::Commands).call(arguments: ["discover", *arguments], out: out, err: err)
+  end
+
+  def expect_exit(status, &block)
+    expect(&block).to raise_error(SystemExit) { expect(it.status).to eq(status) }
+  end
+
+  before do
+    stub_const("ENV", env)
+    allow(Secupdater::Discovery::Gitlab).to receive(:new).and_return(discovery)
+  end
+
+  it "discovers the group's projects with the secupdater topic into the output directory" do
+    run_cli("--group=delivereasy", "projects")
+
+    expect(Secupdater::Discovery::Gitlab).to have_received(:new).with("token", group: "delivereasy", topic: "secupdater", logger: anything)
+    expect(discovery).to have_received(:call).with("projects")
+  end
+
+  it "takes another topic" do
+    run_cli("--group=delivereasy", "--topic=deps", "projects")
+
+    expect(Secupdater::Discovery::Gitlab).to have_received(:new).with("token", hash_including(topic: "deps"))
+  end
+
+  context "when a project couldn't be checked" do
+    let(:failures) { ["delivereasy/api"] }
+
+    it "exits non-zero, after writing the rest" do
+      expect_exit(1) { run_cli("--group=delivereasy", "projects") }
+
+      expect(discovery).to have_received(:call)
+    end
+  end
+
+  context "without a group" do
+    it "prints usage and exits non-zero" do
+      expect_exit(1) { run_cli("projects") }
+
+      expect(err.string).to include("--group")
+    end
+  end
+
+  context "without SECUPDATER_GITLAB_TOKEN" do
+    let(:env) { {} }
+
+    it "says so and exits non-zero" do
+      expect_exit(1) { run_cli("--group=delivereasy", "projects") }
+
+      expect(err.string).to eq("SECUPDATER_GITLAB_TOKEN isn't set\n")
     end
   end
 end

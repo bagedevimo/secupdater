@@ -33,7 +33,11 @@ module Secupdater
         def publisher
           return unless ENV["SECUPDATER_GITLAB_TOKEN"]
 
-          Publisher::Gitlab.new(ENV["SECUPDATER_GITLAB_TOKEN"], ENV.fetch("CI_PROJECT_ID"), ENV.fetch("CI_DEFAULT_BRANCH"), head_commit)
+          # SECUPDATER_* for when it runs from another project's pipeline (see secupdater discover)
+          project_id = ENV["SECUPDATER_PROJECT_ID"] || ENV.fetch("CI_PROJECT_ID")
+          target_branch = ENV["SECUPDATER_TARGET_BRANCH"] || ENV.fetch("CI_DEFAULT_BRANCH")
+
+          Publisher::Gitlab.new(ENV["SECUPDATER_GITLAB_TOKEN"], project_id, target_branch, head_commit)
         rescue KeyError => e
           raise Secupdater::Error, "SECUPDATER_GITLAB_TOKEN is set but #{e.key} isn't"
         end
@@ -48,7 +52,34 @@ module Secupdater
         end
       end
 
+      class Discover < Dry::CLI::Command
+        desc "Find the GitLab projects in a group that have opted in with a topic, for running secupdater from a central project"
+
+        option :group, required: true, desc: "GitLab group (ID or path) to look in, including its subgroups"
+        option :topic, default: "secupdater", desc: "Topic a project needs to be included"
+        option :verbose, type: :boolean, default: false
+
+        argument :output, required: true, desc: "Directory to write each project's files and projects.txt to"
+
+        def call(output:, topic:, verbose:, group: nil, **)
+          # dry-cli doesn't enforce required options
+          raise Secupdater::Error, "--group is required, e.g. --group=my-group" unless group
+
+          token = ENV.fetch("SECUPDATER_GITLAB_TOKEN") { raise Secupdater::Error, "SECUPDATER_GITLAB_TOKEN isn't set" }
+          logger = Secupdater.build_logger(log_level: verbose ? :info : :warn)
+
+          discovery = Discovery::Gitlab.new(token, group:, topic:, logger:)
+          discovery.call(output)
+
+          exit(1) if discovery.failures.any?
+        rescue Secupdater::Error => e
+          err.puts e.message
+          exit(1)
+        end
+      end
+
       register "run", Run
+      register "discover", Discover
     end
   end
 end
