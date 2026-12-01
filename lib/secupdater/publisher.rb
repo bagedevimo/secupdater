@@ -26,9 +26,17 @@ module Secupdater
     # tidied up.
     def finish(vulnerable_names) = []
 
+    # Whether #call would update or replace an MR that's already open for this
+    # bump's dependency, rather than add one, so it doesn't count towards a cap
+    # on open MRs
+    def merge_request_open_for?(dependency_bump) = raise NotImplementedError
+
+    # How many MRs secupdater has open in the project, of any kind
+    def open_merge_request_count = raise NotImplementedError
+
     REFERENCE_PATTERN = %r{\Asecurity/(?<name>.+)-(?<version>[^-]+)\z}
 
-    def reference = "security/#{bump.dependency.name}-#{bump.to}"
+    def reference(dependency_bump = bump) = "security/#{dependency_bump.dependency.name}-#{dependency_bump.to}"
 
     def title = "Upgrade #{ecosystem.ecosystem_name} dependency #{bump.dependency.name} to version #{bump.to}"
 

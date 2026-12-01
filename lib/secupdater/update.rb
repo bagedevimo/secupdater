@@ -7,12 +7,18 @@ module Secupdater
       def resolved? = status == :resolved
     end
 
-    attr_reader :logger, :ecosystem, :publisher, :original
+    # Advisory criticalities, by which updates go first when open MRs are capped
+    SEVERITIES = { "critical" => 4, "high" => 3, "medium" => 2, "moderate" => 2, "low" => 1, "none" => 0 }.freeze
 
-    def initialize(logger, ecosystem, publisher: nil)
+    attr_reader :logger, :ecosystem, :publisher, :max_open_mrs, :original
+
+    # max_open_mrs: most secupdater MRs to have open in the project, counting
+    # every kind, past which new ones are :deferred. nil for no cap.
+    def initialize(logger, ecosystem, publisher: nil, max_open_mrs: nil)
       @logger = logger
       @ecosystem = ecosystem
       @publisher = publisher
+      @max_open_mrs = max_open_mrs
     end
 
     def call(advisories)
@@ -75,29 +81,50 @@ module Secupdater
       restore(file_changes)
     end
 
-    # Publishes each update, with the advisories of any dependencies it absorbs.
-    # If an absorbing update is declined, the dependencies it absorbed are
-    # published without it (absorbing each other where they can).
+    # Publishes each update, with the advisories of any dependencies it absorbs,
+    # most severe first, so they're the ones that get any free slots under the
+    # cap on open MRs. If an absorbing update is declined or deferred, the dependencies it
+    # absorbed take their own places in the queue without it (absorbing each
+    # other where they can).
     def publish(candidates)
-      absorbed = absorptions(candidates)
+      queue = by_severity(units(candidates))
       results = {}
 
-      candidates.each_value do |candidate|
-        next if absorbed.key?(candidate.name)
-
-        covered = absorbed.filter_map { |name, absorber| candidates[name] if absorber == candidate.name }
+      until queue.empty?
+        candidate, covered = queue.shift
         results[candidate.name] = publish_candidate(candidate, covered)
         next if covered.empty?
 
-        if results[candidate.name] == :declined
-          logger.info "#{candidate.name}'s update was declined, so updating #{covered.map(&:name).join(', ')} without it"
-          results.merge!(publish(covered.to_h { [it.name, it] }))
+        # A deferred one's still go on their own, so any MRs they already have
+        # keep being updated, and new ones are capped as usual
+        case results[candidate.name]
+        when :declined, :deferred
+          logger.info "#{candidate.name}'s update was #{results[candidate.name]}, so updating #{covered.map(&:name).join(', ')} without it"
+          queue = by_severity(queue + units(covered.to_h { [it.name, it] }))
         else
           covered.each { results[it.name] = :absorbed }
         end
       end
 
       results
+    end
+
+    # Each update to publish, with the candidates whose updates it absorbs
+    def units(candidates)
+      absorbed = absorptions(candidates)
+      candidates.values.reject { absorbed.key?(it.name) }.map do |candidate|
+        [candidate, absorbed.filter_map { |name, absorber| candidates[name] if absorber == candidate.name }]
+      end
+    end
+
+    # Then by name, so runs agree on which go first
+    def by_severity(units) = units.sort_by { |candidate, covered| [-severity(candidate, covered), candidate.name] }
+
+    # An update is as severe as the most severe advisory it fixes, including the
+    # ones it absorbs. Advisories without a criticality (bundle-audit has none
+    # without a CVSS score) count as medium, rather than below ones known to be low.
+    def severity(candidate, covered)
+      [candidate, *covered].flat_map(&:advisories).map { SEVERITIES.fetch(it.criticality.to_s.downcase, SEVERITIES["medium"]) }.max
     end
 
     # Which dependencies' updates go into another's MR, as { absorbed => absorber }.
@@ -146,15 +173,29 @@ module Secupdater
 
       return :resolved unless publisher
 
+      # Updating or replacing an MR that's already open never counts towards the cap
+      new_merge_request = max_open_mrs && !publisher.merge_request_open_for?(candidate.bump)
+      if new_merge_request && open_slots <= 0
+        logger.warn "#{candidate.name}: deferred, it'll open once fewer than #{max_open_mrs} secupdater MRs are open"
+        return :deferred
+      end
+
       advisories = candidate.advisories + covered.flat_map(&:advisories)
       # Not ones that only changed platforms, which would read as moving nowhere
       moved = candidate.diff.reject { it.dependency.name == candidate.name || it.from == it.to }
       status, message = publisher.call(ecosystem, candidate.bump, advisories, candidate.file_changes, level: candidate.level, moved:)
       logger.warn message if message
+      @open_slots -= 1 if new_merge_request && status == :published
       status
     rescue Secupdater::PublishFailed => e
       logger.error "#{candidate.name}: #{e.message}"
       :failed
+    end
+
+    # Counted once, when first needed, as other runs (e.g. for other ecosystems)
+    # share the cap
+    def open_slots
+      @open_slots ||= max_open_mrs - publisher.open_merge_request_count
     end
 
     def log_resolution(candidate, covered)

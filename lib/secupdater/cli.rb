@@ -11,16 +11,23 @@ module Secupdater
       extend Dry::CLI::Registry
 
       class Run < Dry::CLI::Command
+        DEFAULT_MAX_OPEN_MRS = 3
+
         option :ecosystem, values: ["rubygems"], required: true, desc: "Ecosystem to run checks for"
+
+        # No default here, as dry-cli would read the environment when it loads
+        option :max_open_mrs, desc: "Most secupdater MRs to have open in the project at once, opening the most severe first " \
+          "(default: SECUPDATER_MAX_OPEN_MRS, or #{DEFAULT_MAX_OPEN_MRS})"
 
         option :verbose, type: :boolean, default: false
         option :debug, type: :boolean, default: false
 
         argument :advisories, required: true, desc: "Advisory file generated from (for example) bundle audit --output json"
 
-        def call(ecosystem:, advisories:, verbose:, debug:)
+        def call(ecosystem:, advisories:, verbose:, debug:, max_open_mrs: nil, **)
           log_level = if debug then :debug elsif verbose then :info else :warn end
-          results = Runner.new(ecosystem: ecosystem, log_level: log_level, publisher: publisher).call(advisories)
+          max_open_mrs = parse_max_open_mrs(max_open_mrs || ENV.fetch("SECUPDATER_MAX_OPEN_MRS", DEFAULT_MAX_OPEN_MRS.to_s))
+          results = Runner.new(ecosystem: ecosystem, log_level: log_level, publisher: publisher, max_open_mrs:).call(advisories)
 
           exit(1) if results.value?(:failed)
         rescue Secupdater::Error => e
@@ -29,6 +36,12 @@ module Secupdater
         end
 
         private
+
+        def parse_max_open_mrs(value)
+          Integer(value, 10).tap { raise ArgumentError if it.negative? }
+        rescue ArgumentError
+          raise Secupdater::Error, "--max-open-mrs (or SECUPDATER_MAX_OPEN_MRS) must be a whole number, not #{value.inspect}"
+        end
 
         def publisher
           return unless ENV["SECUPDATER_GITLAB_TOKEN"]

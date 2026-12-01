@@ -19,7 +19,7 @@ RSpec.describe Secupdater::Runner do
   end
 
   describe "#call(advisories_path)" do
-    subject(:runner) { described_class.new(ecosystem: "rubygems", publisher: publisher) }
+    subject(:runner) { described_class.new(ecosystem: "rubygems", publisher: publisher, max_open_mrs: 3) }
 
     let(:ecosystem) { instance_double(Secupdater::Ecosystem::Rubygems) }
     let(:publisher) { instance_double(Secupdater::Publisher) }
@@ -43,7 +43,7 @@ RSpec.describe Secupdater::Runner do
       expect(runner.call("audit.json")).to eq("rack" => :published)
 
       expect(Secupdater::Update).to have_received(:new)
-        .with(an_instance_of(Dry::Logger::Dispatcher), ecosystem, publisher: publisher)
+        .with(an_instance_of(Dry::Logger::Dispatcher), ecosystem, publisher: publisher, max_open_mrs: 3)
       expect(update).to have_received(:call).with(advisories)
     end
 

@@ -62,17 +62,18 @@ module UpdateSpec
 end
 
 RSpec.describe Secupdater::Update do
-  subject(:update) { described_class.new(logger, ecosystem, publisher: publisher) }
+  subject(:update) { described_class.new(logger, ecosystem, publisher: publisher, max_open_mrs: max_open_mrs) }
 
   let(:log) { StringIO.new }
   let(:logger) { Dry.Logger(:test, stream: log, template: "%<severity>s %<message>s", level: :debug) }
   let(:ecosystem) { UpdateSpec::FakeEcosystem.new(outcomes) }
   let(:publisher) { instance_double(Secupdater::Publisher) }
   let(:published) { [] }
+  let(:max_open_mrs) { nil }
 
   let(:lockfile) { { "rack" => "1.0", "nokogiri" => "1.0" } }
 
-  def advisory(gem, id, patched = ">= 2.0") = Secupdater::SecurityAdvisory.new(gem, id, [patched])
+  def advisory(gem, id, patched = ">= 2.0", criticality: nil) = Secupdater::SecurityAdvisory.new(gem, id, [patched], nil, nil, criticality)
 
   def lockfile_on_disk = JSON.parse(File.read("Gemfile.lock"))
 
@@ -510,6 +511,214 @@ RSpec.describe Secupdater::Update do
       it "publishes one of them, picked by name, so every run agrees" do
         expect(update.call([advisory("rack", "cve/1"), advisory("nokogiri", "cve/2")])).to eq("rack" => :absorbed, "nokogiri" => :published)
         expect(published.length).to eq(1)
+      end
+    end
+
+    context "with a cap on open MRs" do
+      let(:max_open_mrs) { 2 }
+      let(:open_count) { 0 }
+      let(:open_merge_requests) { [] }
+      let(:lockfile) { %w[rack nokogiri puma rails loofah].to_h { [it, "1.0"] } }
+      let(:outcomes) { %w[rack nokogiri puma rails loofah].to_h { [it, "2.0"] } }
+
+      before do
+        allow(publisher).to receive(:open_merge_request_count).and_return(open_count)
+        allow(publisher).to receive(:merge_request_open_for?) { |bump| open_merge_requests.include?(bump.dependency.name) }
+      end
+
+      def published_names = published.map { it[1].dependency.name }
+
+      it "opens the most severe first, then by name, and defers the rest" do
+        results = update.call([
+          advisory("rack", "cve/1", criticality: "low"),
+          advisory("nokogiri", "cve/2", criticality: "high"),
+          advisory("puma", "cve/3", criticality: "critical"),
+          advisory("rails", "cve/4", criticality: "high")
+        ])
+
+        expect(published_names).to eq(%w[puma nokogiri])
+        expect(results).to eq("puma" => :published, "nokogiri" => :published, "rails" => :deferred, "rack" => :deferred)
+      end
+
+      it "says the deferred ones will open once fewer MRs are open" do
+        update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
+
+        expect(log.string).to match(/^WARN rack: deferred, it'll open once fewer than 2 secupdater MRs are open/)
+      end
+
+      it "ranks moderate as medium, and an advisory without a criticality as medium too" do
+        results = update.call([
+          advisory("rack", "cve/1", criticality: "low"),
+          advisory("nokogiri", "cve/2", criticality: "moderate"),
+          advisory("puma", "cve/3"),
+          advisory("rails", "cve/4", criticality: "medium")
+        ])
+
+        expect(published_names).to eq(%w[nokogiri puma])
+        expect(results).to include("rack" => :deferred, "rails" => :deferred)
+      end
+
+      it "ranks none below low" do
+        update.call([advisory("rack", "cve/1", criticality: "none"), advisory("nokogiri", "cve/2", criticality: "low"), advisory("puma", "cve/3", criticality: "none")])
+
+        expect(published_names).to eq(%w[nokogiri puma])
+      end
+
+      context "with some secupdater MRs already open" do
+        let(:open_count) { 1 }
+
+        it "only opens enough to reach the cap" do
+          results = update.call(%w[rack nokogiri].map { advisory(it, "cve/#{it}") })
+
+          expect(published_names).to eq(%w[nokogiri])
+          expect(results).to eq("nokogiri" => :published, "rack" => :deferred)
+        end
+      end
+
+      context "at the cap, with an MR already open for one of the updates" do
+        let(:open_count) { 3 }
+        let(:open_merge_requests) { ["rack"] }
+
+        it "still updates that MR, without needing a slot" do
+          results = update.call(%w[rack nokogiri].map { advisory(it, "cve/#{it}", criticality: "low") })
+
+          expect(published_names).to eq(%w[rack])
+          expect(results).to eq("rack" => :published, "nokogiri" => :deferred)
+        end
+      end
+
+      it "doesn't count updating an open MR towards the cap" do
+        allow(publisher).to receive(:merge_request_open_for?) { |bump| bump.dependency.name == "puma" }
+
+        update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
+
+        expect(published_names).to eq(%w[nokogiri puma rack])
+      end
+
+      context "at the cap, with an MR open for an older version of one of the updates" do
+        let(:open_count) { 2 }
+        let(:open_merge_requests) { ["rack"] }
+
+        it "publishes the newer version, as it replaces that MR, but still defers the others" do
+          results = update.call(%w[rack nokogiri].map { advisory(it, "cve/#{it}") })
+
+          expect(published_names).to eq(%w[rack])
+          expect(results).to eq("rack" => :published, "nokogiri" => :deferred)
+        end
+      end
+
+      it "doesn't count a declined update towards the cap" do
+        allow(publisher).to receive(:call) do |*args|
+          published << args
+          args[1].dependency.name == "nokogiri" ? [:declined, "security/nokogiri-2.0 was closed in !7"] : [:published, nil]
+        end
+
+        results = update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
+
+        expect(results).to eq("nokogiri" => :declined, "puma" => :published, "rack" => :published)
+      end
+
+      it "asks GitLab how many are open once per run" do
+        update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
+
+        expect(publisher).to have_received(:open_merge_request_count).once
+      end
+
+      it "still lets the publisher tidy up every gem, including the deferred ones" do
+        update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
+
+        expect(publisher).to have_received(:finish).with(%w[rack nokogiri puma])
+      end
+
+      context "when an update absorbs others" do
+        let(:outcomes) do
+          {
+            "rack" => { "rack" => "2.0", "loofah" => "2.0" },
+            "loofah" => "2.0",
+            "nokogiri" => "2.0",
+            "puma" => "2.0",
+            "rails" => "2.0"
+          }
+        end
+        let(:max_open_mrs) { 1 }
+
+        it "ranks it by the most severe advisory it covers" do
+          results = update.call([
+            advisory("rack", "cve/1", criticality: "low"),
+            advisory("loofah", "cve/2", criticality: "critical"),
+            advisory("nokogiri", "cve/3", criticality: "high")
+          ])
+
+          expect(published_names).to eq(%w[rack])
+          expect(results).to eq("rack" => :published, "loofah" => :absorbed, "nokogiri" => :deferred)
+        end
+
+        it "when it's deferred, puts the gems it absorbs back in the queue on their own, capped as usual" do
+          results = update.call([
+            advisory("rack", "cve/1", criticality: "low"),
+            advisory("loofah", "cve/2", criticality: "low"),
+            advisory("nokogiri", "cve/3", criticality: "high")
+          ])
+
+          expect(results).to eq("nokogiri" => :published, "rack" => :deferred, "loofah" => :deferred)
+        end
+
+        context "and a gem it absorbs already has its own open MR" do
+          let(:open_merge_requests) { ["loofah"] }
+
+          it "keeps that MR up to date when the absorbing update is deferred" do
+            results = update.call([
+              advisory("rack", "cve/1", criticality: "low"),
+              advisory("loofah", "cve/2", criticality: "low"),
+              advisory("nokogiri", "cve/3", criticality: "high")
+            ])
+
+            expect(published_names).to eq(%w[nokogiri loofah])
+            expect(results).to eq("nokogiri" => :published, "rack" => :deferred, "loofah" => :published)
+          end
+        end
+
+        context "and it's declined" do
+          before do
+            allow(publisher).to receive(:call) do |*args|
+              published << args
+              args[1].dependency.name == "rack" ? [:declined, "security/rack-2.0 was closed in !7"] : [:published, nil]
+            end
+          end
+
+          it "ranks the gems it absorbed among the rest by their own severity" do
+            results = update.call([
+              advisory("rack", "cve/1", criticality: "critical"),
+              advisory("loofah", "cve/2", criticality: "low"),
+              advisory("nokogiri", "cve/3", criticality: "high")
+            ])
+
+            expect(published_names).to eq(%w[rack nokogiri])
+            expect(results).to eq("rack" => :declined, "nokogiri" => :published, "loofah" => :deferred)
+          end
+        end
+      end
+    end
+
+    context "without a cap" do
+      let(:outcomes) { { "rack" => "2.1" } }
+
+      it "doesn't ask the publisher about open MRs" do
+        allow(publisher).to receive(:open_merge_request_count)
+
+        update.call([advisory("rack", "cve/1")])
+
+        expect(publisher).not_to have_received(:open_merge_request_count)
+      end
+    end
+
+    context "with a cap but no publisher (dry run)" do
+      let(:publisher) { nil }
+      let(:max_open_mrs) { 0 }
+      let(:outcomes) { { "rack" => "2.1" } }
+
+      it "doesn't defer anything" do
+        expect(update.call([advisory("rack", "cve/1")])).to eq("rack" => :resolved)
       end
     end
 

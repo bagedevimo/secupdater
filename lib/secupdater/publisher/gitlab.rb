@@ -28,7 +28,7 @@ module Secupdater
 
       def run
         Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
-          merge_requests = find_merge_requests(http)
+          merge_requests = find_merge_requests(http, reference)
           open_merge_request = merge_requests.find { it["state"] == "opened" }
 
           if !open_merge_request && (previous = merge_requests.find { it["labels"].include?(LABEL) })
@@ -68,6 +68,20 @@ module Secupdater
 
           [:published, message]
         end
+      end
+
+      # Any open MR for the branch, labelled or not, as that's what #run updates,
+      # or an open secupdater MR for another version of the dependency, as
+      # #finish closes it once this one is published
+      def merge_request_open_for?(dependency_bump)
+        Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
+          find_merge_requests(http, reference(dependency_bump)).any? { it["state"] == "opened" } ||
+            find_open_secupdater_merge_requests(http).any? { it["source_branch"][REFERENCE_PATTERN, :name] == dependency_bump.dependency.name }
+        end
+      end
+
+      def open_merge_request_count
+        Net::HTTP.start("gitlab.com", 443, use_ssl: true) { find_open_secupdater_merge_requests(it).length }
       end
 
       # Closes open secupdater MRs for a dependency that this run opened or kept a
@@ -180,8 +194,8 @@ module Secupdater
         !request(http, Net::HTTP::Get, "repository/branches/#{URI.encode_www_form_component(reference)}", allow_missing: true).nil?
       end
 
-      def find_merge_requests(http)
-        query = URI.encode_www_form(source_branch: reference, target_branch: target_branch)
+      def find_merge_requests(http, source_branch)
+        query = URI.encode_www_form(source_branch:, target_branch: target_branch)
         JSON.parse(request(http, Net::HTTP::Get, "merge_requests?#{query}").body)
       end
 

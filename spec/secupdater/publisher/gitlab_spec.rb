@@ -564,6 +564,63 @@ RSpec.describe Secupdater::Publisher::Gitlab do
     end
   end
 
+  describe "#merge_request_open_for?(bump)" do
+    let(:open_secupdater_merge_requests) { [] }
+
+    let!(:find_open_stub) do
+      stub_request(:get, "#{project_api}/merge_requests")
+        .with(query: { state: "opened", labels: "secupdater", target_branch: "main", per_page: "100" }, headers: headers)
+        .to_return(status: 200, body: open_secupdater_merge_requests.to_json)
+    end
+
+    context "with an open MR for the update's branch, labelled or not" do
+      let(:existing_merge_requests) { [{ iid: 3, state: "closed", labels: ["secupdater"] }, { iid: 7, state: "opened", labels: [] }] }
+
+      it "is true" do
+        expect(gitlab.merge_request_open_for?(bump)).to be(true)
+        expect(find_mr_stub).to have_been_requested
+      end
+    end
+
+    context "with an open secupdater MR for an older version of the dependency, which finish will close as superseded" do
+      let(:open_secupdater_merge_requests) { [{ iid: 4, source_branch: "security/css_parser-1.0.5" }] }
+
+      it "is true" do
+        expect(gitlab.merge_request_open_for?(bump)).to be(true)
+      end
+    end
+
+    context "with open secupdater MRs only for other dependencies" do
+      let(:open_secupdater_merge_requests) do
+        [{ iid: 4, source_branch: "security/net-ssh-7.3.8" }, { iid: 5, source_branch: "security/css_parser-extra-1.1.0" }]
+      end
+
+      it "is false" do
+        expect(gitlab.merge_request_open_for?(bump)).to be(false)
+      end
+    end
+
+    context "with only closed or merged MRs for the update's branch" do
+      let(:existing_merge_requests) { [{ iid: 3, state: "closed", labels: ["secupdater"] }, { iid: 4, state: "merged", labels: [] }] }
+
+      it "is false" do
+        expect(gitlab.merge_request_open_for?(bump)).to be(false)
+      end
+    end
+  end
+
+  describe "#open_merge_request_count" do
+    before do
+      stub_request(:get, "#{project_api}/merge_requests")
+        .with(query: { state: "opened", labels: "secupdater", target_branch: "main", per_page: "100" }, headers: headers)
+        .to_return(status: 200, body: [{ iid: 4, source_branch: "security/net-ssh-7.3.8" }, { iid: 5, source_branch: "secupdater/ruby-3.4.2" }].to_json)
+    end
+
+    it "counts the open secupdater MRs, whatever their branch" do
+      expect(gitlab.open_merge_request_count).to eq(2)
+    end
+  end
+
   describe "#finish(vulnerable_names)" do
     let(:open_secupdater_merge_requests) { [] }
 
