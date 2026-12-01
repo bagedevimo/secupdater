@@ -1,0 +1,95 @@
+# Runs secupdater from one central GitLab project against every project in a
+# group that has opted in by adding the `secupdater` topic (Settings > General >
+# Topics).
+#
+# Setup:
+#   1. Create a group access token on the group with the Developer role and the
+#      `api` scope, and add it to this project as a masked CI/CD variable called
+#      SECUPDATER_GITLAB_TOKEN.
+#   2. Set SECUPDATER_GROUP and SECUPDATER_VERSION below.
+#   3. Add a pipeline schedule (e.g. hourly) to this project.
+#
+# The discover job audits every opted-in project's Gemfile.lock. The update job
+# then runs secupdater, in a container on that project's own Ruby, for each one
+# with advisories or with open secupdater MRs (so it can close the ones that are
+# no longer needed).
+#
+# Anyone who can push to an opted-in project's default branch can change the
+# Gemfile that `bundle lock` evaluates here. secupdater keeps the token out of
+# that process's environment and out of the clone's git config, but treat
+# opting in as trusting that project with the token.
+
+variables:
+  SECUPDATER_GROUP: delivereasy
+  SECUPDATER_TOPIC: secupdater
+  SECUPDATER_VERSION: "0.5.0" # the first release with `secupdater discover`
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "web"
+
+discover:
+  image: ruby:3.4
+  script:
+    - gem install secupdater -v "$SECUPDATER_VERSION" --no-document
+    - gem install bundler-audit --no-document
+    - bundle-audit update
+    # Writes projects/<id>/Gemfile.lock (and .bundler-audit.yml) and projects/projects.txt.
+    # Exits non-zero if any project couldn't be checked, after listing the rest,
+    # so carry on and fail at the end.
+    - secupdater discover --verbose --group="$SECUPDATER_GROUP" --topic="$SECUPDATER_TOPIC" projects || failed=1
+    - |
+      : > projects/run.txt
+      while read -r id path branch ruby open_mrs url; do
+        # Bundler won't parse a lockfile with path: gems without a Gemfile to
+        # resolve them from, so give it an empty one. bundle-audit exits 1 when it
+        # finds advisories, so check it wrote a report instead.
+        touch "projects/$id/Gemfile"
+        BUNDLE_GEMFILE="$PWD/projects/$id/Gemfile" \
+          bundle-audit check "projects/$id" --format json --output "projects/$id/audit.json" || true
+        if [ ! -s "projects/$id/audit.json" ]; then
+          echo "$path: bundle-audit failed"
+          failed=1
+          continue
+        fi
+
+        findings=$(ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["results"].size' "projects/$id/audit.json")
+        echo "$path: $findings advisories, $open_mrs open secupdater MRs"
+        if [ "$findings" -gt 0 ] || [ "$open_mrs" -gt 0 ]; then
+          echo "$id $path $branch $ruby $url" >> projects/run.txt
+        fi
+      done < projects/projects.txt
+    - exit "${failed:-0}"
+  artifacts:
+    when: always
+    paths: [projects/]
+    expire_in: 1 day
+
+update:
+  image: docker:27
+  services: [docker:27-dind]
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  needs: [discover]
+  # Still update the projects discover could check when it couldn't check them all
+  when: always
+  script:
+    - |
+      failed=0
+      while read -r id path branch ruby url; do
+        echo "== $path (Ruby $ruby)"
+        # The report goes in on stdin, as the dind daemon can't see this job's files
+        docker run --rm -i \
+          -e SECUPDATER_GITLAB_TOKEN -e SECUPDATER_VERSION \
+          -e SECUPDATER_PROJECT_ID="$id" -e SECUPDATER_TARGET_BRANCH="$branch" -e CLONE_URL="$url" \
+          "ruby:$ruby" sh -euc '
+            cat > /tmp/audit.json
+            git clone --quiet --depth 1 --branch "$SECUPDATER_TARGET_BRANCH" \
+              "https://oauth2:${SECUPDATER_GITLAB_TOKEN}@${CLONE_URL#https://}" /repo
+            cd /repo
+            git remote remove origin # takes the token out of .git/config
+            gem install secupdater -v "$SECUPDATER_VERSION" --no-document --silent
+            secupdater run --ecosystem=rubygems --verbose /tmp/audit.json
+          ' < "projects/$id/audit.json" || failed=1
+      done < projects/run.txt
+      exit $failed

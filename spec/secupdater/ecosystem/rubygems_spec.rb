@@ -156,7 +156,8 @@ RSpec.describe Secupdater::Ecosystem::Rubygems do
         "GEM_PATH" => nil,
         "RB_USER_INSTALL" => nil,
         "RUBYLIB" => nil,
-        "RUBYOPT" => nil
+        "RUBYOPT" => nil,
+        "SECUPDATER_GITLAB_TOKEN" => nil # unset, so the repo's Gemfile can't read it
       }
     end
 

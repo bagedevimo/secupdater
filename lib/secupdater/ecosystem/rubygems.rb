@@ -101,6 +101,10 @@ module Secupdater
       # entrypoint is `bundle exec`), undo what that set up so bundle lock works on
       # the Gemfile and Gemfile.lock here. PATH is left alone, as callers may have
       # changed it since.
+      #
+      # bundle lock evaluates the Gemfile, which is Ruby from the repo being
+      # updated, so it doesn't get the GitLab token (which, run centrally, can
+      # reach every opted-in project).
       def bundle_env
         original = Bundler.original_env
         rubyopt = original["RUBYOPT"]&.gsub(%r{-r\S*bundler/setup\S*}, "")&.strip
@@ -109,7 +113,8 @@ module Secupdater
           "BUNDLE_FROZEN" => "false",
           "BUNDLE_GEMFILE" => File.expand_path("Gemfile"),
           "BUNDLE_LOCKFILE" => nil,
-          "RUBYOPT" => rubyopt.nil? || rubyopt.empty? ? nil : rubyopt
+          "RUBYOPT" => rubyopt.nil? || rubyopt.empty? ? nil : rubyopt,
+          "SECUPDATER_GITLAB_TOKEN" => nil
         )
       end
     end
