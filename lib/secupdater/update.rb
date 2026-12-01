@@ -146,7 +146,10 @@ module Secupdater
 
       return :resolved unless publisher
 
-      status, message = publisher.call(ecosystem, candidate.bump, candidate.advisories + covered.flat_map(&:advisories), candidate.file_changes)
+      advisories = candidate.advisories + covered.flat_map(&:advisories)
+      # Not ones that only changed platforms, which would read as moving nowhere
+      moved = candidate.diff.reject { it.dependency.name == candidate.name || it.from == it.to }
+      status, message = publisher.call(ecosystem, candidate.bump, advisories, candidate.file_changes, level: candidate.level, moved:)
       logger.warn message if message
       status
     rescue Secupdater::PublishFailed => e

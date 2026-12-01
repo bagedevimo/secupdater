@@ -11,6 +11,15 @@ RSpec.describe Secupdater::Publisher::Gitlab do
   let(:bump) { Secupdater::DependencySpecDiff.new(dep, "1.0.0", "1.1.0") }
   let(:changes) { [Secupdater::FileChange.new("Gemfile.lock", "update", "abc", "xyz")] }
 
+  let(:footer) do
+    "---\nOpened by secupdater, which keeps this MR up to date with `main` and sets it to merge once its pipeline passes. " \
+      "Closing it declines css_parser 1.1.0; reopen it or remove its `secupdater` label to have it updated again."
+  end
+  let(:expected_description) do
+    "Upgrade RubyGems dependency css_parser from 1.0.0 to 1.1.0 to address the following security advisories:\n\n" \
+      "* cve/2024-0001\n\n#{footer}\n"
+  end
+
   let(:api) { "https://gitlab.com/api/v4" }
   let(:project_api) { "#{api}/projects/123" }
   let(:bot_email) { "group_1_bot_abc@noreply.gitlab.com" }
@@ -92,7 +101,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
         remove_source_branch: true,
         labels: ["secupdater"],
         title: "Upgrade RubyGems dependency css_parser to version 1.1.0",
-        description: "Upgrade RubyGems dependency css_parser to version 1.1.0 to address the following security advisories:\n\n* cve/2024-0001\n",
+        description: expected_description,
       }, headers: headers)
       .to_return(status: 201, body: { iid: 9 }.to_json)
   end
@@ -145,7 +154,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
         stub_request(:post, "#{project_api}/merge_requests")
           .with(body: hash_including(
             source_branch: "security/css_parser-1.1.0",
-            description: "Upgrade RubyGems dependency css_parser to version 1.1.0 to address the following security advisories:\n\n* cve/2024-0001\n* ghsa/abcd-efgh (addressable)\n"
+            description: a_string_including("\n\n* cve/2024-0001\n* ghsa/abcd-efgh (addressable)\n\n")
           ))
           .to_return(status: 201, body: { iid: 9 }.to_json)
       end
@@ -154,6 +163,65 @@ RSpec.describe Secupdater::Publisher::Gitlab do
         publish
 
         expect(create_mr_stub).to have_been_requested
+      end
+    end
+
+    context "with advisory details, an update level and other dependencies the update moved" do
+      let(:advisories) do
+        [
+          Secupdater::SecurityAdvisory.new("css_parser", "cve/2024-0001", [">= 1.1.0"], "Regex DoS in\n[selector] parsing", "https://github.com/advisories/GHSA-aaaa-bbbb-cccc", "high"),
+          Secupdater::SecurityAdvisory.new("addressable", "ghsa/abcd-efgh", [">= 2.9.0"], "Template injection", nil, nil),
+          Secupdater::SecurityAdvisory.new("public_suffix", "cve/2024-0002", [">= 6.0.0"], nil, nil, "low")
+        ]
+      end
+      let(:moved) do
+        [
+          Secupdater::DependencySpecDiff.new(Secupdater::DependencySpec.new("public_suffix", "ruby", nil), "5.0.0", "6.0.1"),
+          Secupdater::DependencySpecDiff.new(Secupdater::DependencySpec.new("addressable", "ruby", nil), "2.8.0", "2.9.0"),
+          Secupdater::DependencySpecDiff.new(Secupdater::DependencySpec.new("crass", "ruby", nil), nil, "1.0.6"),
+          Secupdater::DependencySpecDiff.new(Secupdater::DependencySpec.new("old_dep", "ruby", nil), "0.1.0", nil)
+        ]
+      end
+      let(:expected_description) do
+        <<~MARKDOWN
+          Upgrade RubyGems dependency css_parser from 1.0.0 to 1.1.0 (minor update) to address the following security advisories:
+
+          * cve/2024-0001 — [Regex DoS in \\[selector\\] parsing](https://github.com/advisories/GHSA-aaaa-bbbb-cccc), high criticality
+          * ghsa/abcd-efgh (addressable) — Template injection
+          * cve/2024-0002 (public_suffix) — low criticality
+
+          <details><summary>Also moved by this update (4)</summary>
+
+          | Dependency | From | To |
+          | --- | --- | --- |
+          | addressable | 2.8.0 | 2.9.0 |
+          | crass | added | 1.0.6 |
+          | old_dep | 0.1.0 | removed |
+          | public_suffix | 5.0.0 | 6.0.1 |
+
+          </details>
+
+          #{footer}
+        MARKDOWN
+      end
+
+      def publish = gitlab.call(ecosystem, bump, advisories, changes, level: :minor, moved:)
+
+      it "describes each advisory, the level and every other dependency it moved" do
+        publish
+
+        expect(create_mr_stub).to have_been_requested
+      end
+
+      it "keeps each advisory findable by the dashboard" do
+        publish
+
+        merge_request = { "description" => expected_description }
+        project = Secupdater::Dashboard::Report::Project.new(merge_requests: [merge_request])
+        # The bundle-audit advisories behind each report_id above
+        [{ "cve" => "2024-0001" }, { "ghsa" => "abcd-efgh" }, { "cve" => "2024-0002" }].each do
+          expect(project.merge_request_for("advisory" => it)).to be(merge_request)
+        end
       end
     end
 
@@ -228,13 +296,13 @@ RSpec.describe Secupdater::Publisher::Gitlab do
     end
 
     context "an open MR, labelled or not" do
-      let(:description) { "Upgrade RubyGems dependency css_parser to version 1.1.0 to address the following security advisories:\n\n* cve/2024-0001\n" }
+      let(:description) { expected_description }
       let(:existing_merge_requests) { [{ iid: 7, state: "opened", labels: [], description: }, { iid: 3, state: "closed", labels: ["secupdater"] }] }
       let(:branch_exists) { true }
 
       let!(:update_description_stub) do
         stub_request(:put, "#{project_api}/merge_requests/7")
-          .with(body: { description: "Upgrade RubyGems dependency css_parser to version 1.1.0 to address the following security advisories:\n\n* cve/2024-0001\n" }, headers: headers)
+          .with(body: { description: expected_description }, headers: headers)
           .to_return(status: 200, body: "{}")
       end
 
@@ -242,7 +310,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
         let(:branch_lockfile) { "abc" }
 
         context "but whose description lists different advisories (e.g. the update has since absorbed another gem's)" do
-          let(:description) { "Upgrade RubyGems dependency css_parser to version 1.1.0 to address the following security advisories:\n\n* cve/2023-9999\n" }
+          let(:description) { expected_description.sub("cve/2024-0001", "cve/2023-9999") }
 
           it "updates the description, without committing" do
             expect(publish).to eq([:published, nil])

@@ -86,7 +86,7 @@ RSpec.describe Secupdater::Update do
   end
 
   before do
-    allow(publisher).to receive(:call) { |*args| published << args; [:published, nil] } if publisher
+    allow(publisher).to receive(:call) { |*args, **options| published << [*args, options]; [:published, nil] } if publisher
     allow(publisher).to receive(:finish).and_return([]) if publisher
   end
 
@@ -220,9 +220,10 @@ RSpec.describe Secupdater::Update do
       it "publishes the minor update's changes" do
         expect(update.call([advisory("rack", "cve/1")])).to eq("rack" => :published)
 
-        _, bump, _, changes = published.first
+        _, bump, _, changes, options = published.first
         expect(bump.to).to eq(Gem::Version.new("2.1"))
         expect(JSON.parse(changes.first.content)).to include("rack" => "2.1")
+        expect(options).to include(level: :minor)
       end
 
       it "logs which level resolved it" do
@@ -406,6 +407,13 @@ RSpec.describe Secupdater::Update do
         expect(bump.dependency.name).to eq("rails-html-sanitizer")
         expect(advs.map(&:report_id)).to contain_exactly("ghsa/r", "ghsa/l", "ghsa/n1", "ghsa/n2")
         expect(JSON.parse(changes.first.content)).to eq("rails-html-sanitizer" => "2.0", "loofah" => "2.0", "nokogiri" => "2.0")
+      end
+
+      it "tells the publisher about the other gems the update moved, but not the updated gem itself" do
+        update.call(advisories)
+
+        moved = published.first.last.fetch(:moved)
+        expect(moved.map { [it.dependency.name, it.from.to_s, it.to.to_s] }).to contain_exactly(["loofah", "1.0", "2.0"], ["nokogiri", "1.0", "2.0"])
       end
 
       it "returns :absorbed for the gems it covers" do
