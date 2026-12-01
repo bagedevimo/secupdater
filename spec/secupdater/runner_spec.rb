@@ -5,9 +5,18 @@ RSpec.describe Secupdater::Runner do
   describe "#initialize" do
     context "with ecosystem 'rubygems'" do
       it "resolves the Rubygems ecosystem" do
-        expect(Secupdater::Ecosystem).to receive(:resolve).with("rubygems").and_call_original
+        expect(Secupdater::Ecosystem).to receive(:resolve).with("rubygems", executor: an_instance_of(Secupdater::Executor::Local)).and_call_original
 
         described_class.new(ecosystem: "rubygems")
+      end
+    end
+
+    context "with an executor" do
+      it "gives it to the ecosystem" do
+        executor = Secupdater::Executor::Docker.new(containers: { ruby: "sidecar" })
+        expect(Secupdater::Ecosystem).to receive(:resolve).with("rubygems", executor:).and_call_original
+
+        described_class.new(ecosystem: "rubygems", executor:)
       end
     end
 

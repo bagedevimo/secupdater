@@ -1,4 +1,3 @@
-require "open3"
 require "json"
 require "bundler"
 
@@ -15,7 +14,7 @@ module Secupdater
       def manifest_paths = ["Gemfile.lock"]
 
       def snapshot
-        Bundler::LockfileParser.new(Bundler.read_file("Gemfile.lock"))
+        Bundler::LockfileParser.new(lockfile)
           .specs
           .to_h { [it.name, DependencySpec.new(it.name, it.platform.to_s, it.version)] }
       end
@@ -35,7 +34,7 @@ module Secupdater
       end
 
       def run_update(names, level)
-        output, status = Open3.capture2e(bundle_env, "bundle", *bundler_version_arg, "lock", "--update", *Array(names), "--conservative", "--#{level}", "--strict")
+        output, status = executor.run(:ruby, "bundle", *bundler_version_arg, "lock", "--update", *Array(names), "--conservative", "--#{level}", "--strict", env: bundle_env)
 
         if status.exitstatus == FROZEN_EXIT_CODE
           raise Secupdater::Error, "bundle lock can't change Gemfile.lock (is BUNDLE_DEPLOYMENT set?)\n#{output}"
@@ -81,8 +80,12 @@ module Secupdater
 
       private
 
+      def lockfile
+        Checkout.read("Gemfile.lock") or raise Secupdater::Error, "There's no Gemfile.lock to update"
+      end
+
       def bundler_version_arg
-        version = Bundler::LockfileParser.new(Bundler.read_file("Gemfile.lock")).bundler_version
+        version = Bundler::LockfileParser.new(lockfile).bundler_version
         return [] unless version
 
         install_bundler(version)
@@ -93,31 +96,17 @@ module Secupdater
         @installed_bundlers ||= Set.new
         return if @installed_bundlers.include?(version)
 
-        output, status = Open3.capture2e(bundle_env, "gem", "install", "bundler", "--version", version.to_s, "--conservative", "--no-document")
+        output, status = executor.run(:ruby, "gem", "install", "bundler", "--version", version.to_s, "--conservative", "--no-document", env: bundle_env)
         raise Secupdater::Error, "Couldn't install Bundler #{version}, which Gemfile.lock was bundled with\n#{output}" unless status.success?
 
         @installed_bundlers << version
       end
 
-      # When secupdater itself runs under `bundle exec` (e.g. an image whose
-      # entrypoint is `bundle exec`), undo what that set up so bundle lock works on
-      # the Gemfile and Gemfile.lock here. PATH is left alone, as callers may have
-      # changed it since.
-      #
-      # bundle lock evaluates the Gemfile, which is Ruby from the repo being
-      # updated, so it doesn't get the GitLab token (which, run centrally, can
-      # reach every opted-in project).
+      # bundle lock on the Gemfile and Gemfile.lock here, which it may change.
+      # The executor keeps the GitLab token from it, as the Gemfile is Ruby from
+      # the repo being updated.
       def bundle_env
-        original = Bundler.original_env
-        rubyopt = original["RUBYOPT"]&.gsub(%r{-r\S*bundler/setup\S*}, "")&.strip
-
-        (Bundler::EnvironmentPreserver::BUNDLER_KEYS - %w[PATH MANPATH]).to_h { [it, original[it]] }.merge(
-          "BUNDLE_FROZEN" => "false",
-          "BUNDLE_GEMFILE" => File.expand_path("Gemfile"),
-          "BUNDLE_LOCKFILE" => nil,
-          "RUBYOPT" => rubyopt.nil? || rubyopt.empty? ? nil : rubyopt,
-          "SECUPDATER_GITLAB_TOKEN" => nil
-        )
+        { "BUNDLE_FROZEN" => "false", "BUNDLE_GEMFILE" => File.expand_path("Gemfile"), "BUNDLE_LOCKFILE" => nil }
       end
     end
   end

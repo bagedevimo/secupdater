@@ -27,8 +27,40 @@ RSpec.describe Secupdater::CLI::Commands::Run do
       it "builds a Runner for rubygems at log level :warn and calls it with the advisories path" do
         run_cli("--ecosystem=rubygems", "audit.json")
 
-        expect(Secupdater::Runner).to have_received(:new).with(ecosystem: "rubygems", log_level: :warn, publisher: nil, max_open_mrs: 3)
+        expect(Secupdater::Runner).to have_received(:new).with(
+          ecosystem: "rubygems", log_level: :warn, publisher: nil, max_open_mrs: 3, executor: an_instance_of(Secupdater::Executor::Local)
+        )
         expect(runner).to have_received(:call).with("audit.json")
+      end
+    end
+
+    context "with --executor=docker and SECUPDATER_RUBY_CONTAINER" do
+      let(:env) { { "SECUPDATER_RUBY_CONTAINER" => "sidecar" } }
+
+      it "builds the Runner to run repo code in that container" do
+        run_cli("--ecosystem=rubygems", "--executor=docker", "audit.json")
+
+        expect(Secupdater::Runner).to have_received(:new).with(hash_including(
+          executor: an_instance_of(Secupdater::Executor::Docker).and(have_attributes(containers: { ruby: "sidecar" }))
+        ))
+      end
+    end
+
+    context "with --executor=docker but no SECUPDATER_RUBY_CONTAINER" do
+      it "says which variable to set and exits non-zero, even with nothing to update" do
+        expect_exit(1) { run_cli("--ecosystem=rubygems", "--executor=docker", "audit.json") }
+
+        expect(err.string).to include("SECUPDATER_RUBY_CONTAINER")
+        expect(Secupdater::Runner).not_to have_received(:new)
+      end
+    end
+
+    context "with an unknown --executor" do
+      it "prints an error naming the bad option and exits non-zero" do
+        expect_exit(1) { run_cli("--ecosystem=rubygems", "--executor=podman", "audit.json") }
+
+        expect(err.string).to include("--executor=podman")
+        expect(Secupdater::Runner).not_to have_received(:new)
       end
     end
 
@@ -132,6 +164,19 @@ RSpec.describe Secupdater::CLI::Commands::Run do
 
           expect(err.string).to include("Can't find the current git commit", "not a git repository")
           expect(Secupdater::Runner).not_to have_received(:new)
+        end
+
+        context "with SECUPDATER_HEAD_COMMIT set (the job removes .git, so repo code can't plant git config)" do
+          let(:env) { super().merge("SECUPDATER_HEAD_COMMIT" => "def456") }
+
+          it "bases updates on that commit, without running git" do
+            run_cli("--ecosystem=rubygems", "audit.json")
+
+            expect(Secupdater::Runner).to have_received(:new).with(hash_including(
+              publisher: have_attributes(start_sha: "def456")
+            ))
+            expect(Open3).not_to have_received(:capture2e)
+          end
         end
       end
     end

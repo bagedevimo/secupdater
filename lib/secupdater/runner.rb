@@ -1,7 +1,7 @@
 module Secupdater
   class Runner
-    def initialize(ecosystem:, log_level: :warn, publisher: nil, max_open_mrs: nil)
-      @ecosystem = Secupdater::Ecosystem.resolve(ecosystem)
+    def initialize(ecosystem:, log_level: :warn, publisher: nil, max_open_mrs: nil, executor: Executor::Local.new)
+      @ecosystem = Secupdater::Ecosystem.resolve(ecosystem, executor:)
       @logger = Secupdater.build_logger(log_level: log_level)
       @publisher = publisher
       @max_open_mrs = max_open_mrs

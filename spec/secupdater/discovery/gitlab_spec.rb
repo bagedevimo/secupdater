@@ -126,17 +126,13 @@ RSpec.describe Secupdater::Discovery::Gitlab do
       end
     end
 
-    context "on a Ruby older than secupdater supports" do
+    context "on a Ruby older than secupdater's own" do
       let(:files) { super().merge(".tool-versions" => "ruby 3.3.6\n") }
 
-      it "skips it and says why" do
+      it "lists it, as its code runs in a container for its own Ruby" do
         discover
 
-        expect(projects_txt).to eq("")
-        expect(log.string).to include("delivereasy/core: skipped, secupdater needs Ruby 3.4 or later, and it uses 3.3.6")
-        expect(projects_json.first).to include(
-          "status" => "skipped", "reason" => "secupdater needs Ruby 3.4 or later, and it uses 3.3.6", "ruby_version" => "3.3.6"
-        )
+        expect(projects_txt).to start_with("11 delivereasy/core main 3.3.6 ")
       end
     end
 
