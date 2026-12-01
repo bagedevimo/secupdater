@@ -59,16 +59,15 @@ module Secupdater
           next unless result["type"] == "unpatched_gem"
 
           advisory = result["advisory"]
-
-          advisory_id = ["cve", "osvdb", "ghsa"].filter_map do
-            if advisory[it]
-              "#{it}/#{advisory[it]}"
-            end
-          end.join("-")
-          advisory_id = advisory["id"] if advisory_id.empty?
-
-          SecurityAdvisory.new(result["gem"]["name"], advisory_id, advisory["patched_versions"])
+          SecurityAdvisory.new(result["gem"]["name"], self.class.report_id(advisory), advisory["patched_versions"])
         end.uniq # bundle-audit reports an advisory once per platform the gem is locked for
+      end
+
+      # How MR descriptions name an advisory from a bundle-audit report, e.g.
+      # cve/2024-0001-ghsa/abcd-efgh
+      def self.report_id(advisory)
+        id = ["cve", "osvdb", "ghsa"].filter_map { "#{it}/#{advisory[it]}" if advisory[it] }.join("-")
+        id.empty? ? advisory["id"] : id
       end
 
       def satisfies_requirement?(version, requirement)

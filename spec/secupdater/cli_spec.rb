@@ -194,3 +194,68 @@ RSpec.describe Secupdater::CLI::Commands::Discover do
     end
   end
 end
+
+RSpec.describe Secupdater::CLI::Commands::Dashboard do
+  let(:out) { StringIO.new }
+  let(:err) { StringIO.new }
+  let(:env) { { "SECUPDATER_GITLAB_TOKEN" => "token", "CI_PROJECT_ID" => "42" } }
+  let(:failures) { [] }
+  let(:dashboard) { instance_double(Secupdater::Dashboard::Gitlab, call: "https://gitlab.com/issue/1", failures:) }
+
+  def run_cli(*arguments)
+    Dry::CLI.new(Secupdater::CLI::Commands).call(arguments: ["dashboard", *arguments], out: out, err: err)
+  end
+
+  def expect_exit(status, &block)
+    expect(&block).to raise_error(SystemExit) { expect(it.status).to eq(status) }
+  end
+
+  before do
+    stub_const("ENV", env)
+    allow(Secupdater::Dashboard::Gitlab).to receive(:new).and_return(dashboard)
+  end
+
+  it "updates the dashboard issue in the pipeline's own project, and prints its URL" do
+    run_cli("projects")
+
+    expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", project: "42", title: "secupdater dashboard", logger: anything)
+    expect(dashboard).to have_received(:call).with("projects")
+    expect(out.string).to eq("https://gitlab.com/issue/1\n")
+  end
+
+  it "takes another project and title" do
+    run_cli("--project=delivereasy/secupdater", "--title=Security", "projects")
+
+    expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", hash_including(project: "delivereasy/secupdater", title: "Security"))
+  end
+
+  context "when a project's MRs couldn't be listed" do
+    let(:failures) { ["delivereasy/core"] }
+
+    it "exits non-zero, after updating the issue" do
+      expect_exit(1) { run_cli("projects") }
+
+      expect(dashboard).to have_received(:call)
+    end
+  end
+
+  context "outside GitLab CI, without --project" do
+    let(:env) { { "SECUPDATER_GITLAB_TOKEN" => "token" } }
+
+    it "says to pass one" do
+      expect_exit(1) { run_cli("projects") }
+
+      expect(err.string).to include("--project is required")
+    end
+  end
+
+  context "without SECUPDATER_GITLAB_TOKEN" do
+    let(:env) { { "CI_PROJECT_ID" => "42" } }
+
+    it "says so and exits non-zero" do
+      expect_exit(1) { run_cli("projects") }
+
+      expect(err.string).to eq("SECUPDATER_GITLAB_TOKEN isn't set\n")
+    end
+  end
+end

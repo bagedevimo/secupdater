@@ -13,6 +13,9 @@ module Secupdater
     #   <id> <path> <default branch> <Ruby version> <open secupdater MRs> <clone URL>
     #
     # None of those fields can contain spaces.
+    #
+    # <output>/projects.json lists every opted-in project, including the ones it
+    # skipped or couldn't check and why, for `secupdater dashboard`.
     class Gitlab
       Project = Struct.new(:id, :path, :default_branch, :ruby_version, :open_merge_requests, :clone_url, keyword_init: true) do
         def to_line = [id, path, default_branch, ruby_version, open_merge_requests, clone_url].join(" ")
@@ -32,6 +35,7 @@ module Secupdater
         @topic = topic
         @logger = logger
         @failures = []
+        @statuses = {}
       end
 
       # Returns the projects it listed. Projects it couldn't check are logged and
@@ -39,17 +43,20 @@ module Secupdater
       def call(output)
         FileUtils.mkdir_p(output)
 
-        projects = Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
-          group_projects(http).filter_map do |project|
-            discover(http, project, output)
+        found = []
+        listed = Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
+          group_projects(http).each do |project|
+            found << discover(http, project, output)
           rescue Secupdater::Error => e
             logger.error "#{project["path_with_namespace"]}: #{e.message}"
             failures << project["path_with_namespace"]
-            nil
+            status(project, "failed", e.message)
           end
         end
+        projects = found.compact
 
         File.write(File.join(output, "projects.txt"), projects.map { "#{it.to_line}\n" }.join)
+        File.write(File.join(output, "projects.json"), JSON.pretty_generate(listed.map { summary(it) }))
         projects
       end
 
@@ -58,17 +65,17 @@ module Secupdater
       def discover(http, project, output)
         path = project["path_with_namespace"]
         branch = project["default_branch"]
-        return skip(:info, "#{path}: skipped, it has no default branch (empty repository?)") unless branch
+        return skip(:info, project, "it has no default branch (empty repository?)") unless branch
 
         lockfile = file(http, project, "Gemfile.lock")
-        return skip(:info, "#{path}: skipped, it has no Gemfile.lock") unless lockfile
+        return skip(:info, project, "it has no Gemfile.lock") unless lockfile
 
         ruby_version = ruby_version(http, project)
         unless ruby_version
-          return skip(:warn, "#{path}: skipped, its Ruby version can't be found in .tool-versions or .ruby-version")
+          return skip(:warn, project, "its Ruby version can't be found in .tool-versions or .ruby-version")
         end
         if Gem::Version.new(ruby_version) < MINIMUM_RUBY
-          return skip(:warn, "#{path}: skipped, secupdater needs Ruby #{MINIMUM_RUBY} or later, and it uses #{ruby_version}")
+          return skip(:warn, project, "secupdater needs Ruby #{MINIMUM_RUBY} or later, and it uses #{ruby_version}", ruby_version:)
         end
 
         dir = File.join(output, project["id"].to_s)
@@ -84,12 +91,32 @@ module Secupdater
           ruby_version:,
           open_merge_requests: open_merge_requests(http, project),
           clone_url: project["http_url_to_repo"]
-        ).tap { logger.info "#{path}: found, Ruby #{ruby_version}, #{it.open_merge_requests} open secupdater MRs" }
+        ).tap do
+          status(project, "checked", ruby_version:)
+          logger.info "#{path}: found, Ruby #{ruby_version}, #{it.open_merge_requests} open secupdater MRs"
+        end
       end
 
-      def skip(level, message)
-        logger.public_send(level, message)
+      def skip(level, project, reason, ruby_version: nil)
+        logger.public_send(level, "#{project["path_with_namespace"]}: skipped, #{reason}")
+        status(project, "skipped", reason, ruby_version:)
+      end
+
+      # Returns nil, so skip can return it as discover's "not found"
+      def status(project, status, reason = nil, ruby_version: nil)
+        @statuses[project["id"]] = { status:, reason:, ruby_version: }
         nil
+      end
+
+      # status is checked, skipped or failed; reason says why for the last two
+      def summary(project)
+        {
+          id: project["id"],
+          path: project["path_with_namespace"],
+          web_url: project["web_url"],
+          default_branch: project["default_branch"],
+          **@statuses.fetch(project["id"])
+        }
       end
 
       # The group's own projects (not ones shared into it) with the topic. The

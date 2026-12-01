@@ -10,6 +10,8 @@ require_relative "secupdater/update"
 require_relative "secupdater/publisher"
 require_relative "secupdater/publisher/gitlab"
 require_relative "secupdater/discovery/gitlab"
+require_relative "secupdater/dashboard/report"
+require_relative "secupdater/dashboard/gitlab"
 
 module Secupdater
   SecurityAdvisory = Struct.new(:name, :report_id, :patched_versions) do

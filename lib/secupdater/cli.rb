@@ -78,8 +78,33 @@ module Secupdater
         end
       end
 
+      class Dashboard < Dry::CLI::Command
+        desc "Keep a GitLab issue up to date with the projects secupdater discover found, their advisories and open secupdater MRs"
+
+        option :project, desc: "GitLab project (ID or path) for the issue, by default CI_PROJECT_ID"
+        option :title, default: "secupdater dashboard", desc: "The issue's title"
+        option :verbose, type: :boolean, default: false
+
+        argument :input, required: true, desc: "Directory secupdater discover wrote to, with each project's audit.json added"
+
+        def call(input:, title:, verbose:, project: nil, **)
+          token = ENV.fetch("SECUPDATER_GITLAB_TOKEN") { raise Secupdater::Error, "SECUPDATER_GITLAB_TOKEN isn't set" }
+          project ||= ENV.fetch("CI_PROJECT_ID") { raise Secupdater::Error, "--project is required outside GitLab CI, e.g. --project=my-group/secupdater" }
+          logger = Secupdater.build_logger(log_level: verbose ? :info : :warn)
+
+          dashboard = Secupdater::Dashboard::Gitlab.new(token, project:, title:, logger:)
+          out.puts dashboard.call(input)
+
+          exit(1) if dashboard.failures.any?
+        rescue Secupdater::Error => e
+          err.puts e.message
+          exit(1)
+        end
+      end
+
       register "run", Run
       register "discover", Discover
+      register "dashboard", Dashboard
     end
   end
 end
