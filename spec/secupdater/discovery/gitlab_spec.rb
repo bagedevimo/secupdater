@@ -16,6 +16,7 @@ RSpec.describe Secupdater::Discovery::Gitlab do
       path_with_namespace: "delivereasy/core",
       default_branch: "main",
       topics: ["secupdater", "rails"],
+      web_url: "https://gitlab.com/delivereasy/core",
       http_url_to_repo: "https://gitlab.com/delivereasy/core.git"
     }
   end
@@ -64,6 +65,7 @@ RSpec.describe Secupdater::Discovery::Gitlab do
 
   def discover = discovery.call(output)
   def projects_txt = File.read(File.join(output, "projects.txt"))
+  def projects_json = JSON.parse(File.read(File.join(output, "projects.json")))
 
   describe "#call(output)" do
     it "lists an opted-in project with its Ruby version, and writes its Gemfile.lock" do
@@ -72,6 +74,15 @@ RSpec.describe Secupdater::Discovery::Gitlab do
       expect(projects_txt).to eq("11 delivereasy/core main 3.4.2 0 https://gitlab.com/delivereasy/core.git\n")
       expect(File.read(File.join(output, "11", "Gemfile.lock"))).to eq("GEM\n  specs:\n")
       expect(discovery.failures).to be_empty
+    end
+
+    it "lists it in projects.json too, for the dashboard" do
+      discover
+
+      expect(projects_json).to eq([{
+        "id" => 11, "path" => "delivereasy/core", "web_url" => "https://gitlab.com/delivereasy/core",
+        "default_branch" => "main", "status" => "checked", "reason" => nil, "ruby_version" => "3.4.2"
+      }])
     end
 
     context "with open secupdater MRs" do
@@ -123,6 +134,9 @@ RSpec.describe Secupdater::Discovery::Gitlab do
 
         expect(projects_txt).to eq("")
         expect(log.string).to include("delivereasy/core: skipped, secupdater needs Ruby 3.4 or later, and it uses 3.3.6")
+        expect(projects_json.first).to include(
+          "status" => "skipped", "reason" => "secupdater needs Ruby 3.4 or later, and it uses 3.3.6", "ruby_version" => "3.3.6"
+        )
       end
     end
 
@@ -189,6 +203,8 @@ RSpec.describe Secupdater::Discovery::Gitlab do
         expect(projects_txt.lines.map { it.split.first }).to eq(["11"])
         expect(discovery.failures).to eq(["delivereasy/api"])
         expect(log.string).to include("delivereasy/api: GitLab GET", "returned 500")
+        expect(projects_json.map { it.values_at("path", "status") }).to eq([["delivereasy/api", "failed"], ["delivereasy/core", "checked"]])
+        expect(projects_json.first["reason"]).to include("returned 500")
       end
     end
 

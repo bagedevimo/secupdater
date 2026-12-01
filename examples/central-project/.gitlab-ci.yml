@@ -20,6 +20,10 @@
 # with advisories or with open secupdater MRs (so it can close the ones that are
 # no longer needed).
 #
+# The dashboard job then keeps a confidential issue in this project (labelled
+# secupdater-dashboard) up to date with every opted-in project, its advisories
+# and its open secupdater MRs.
+#
 # Anyone who can push to an opted-in project's default branch can change the
 # Gemfile that `bundle lock` evaluates here. secupdater keeps the token out of
 # that process's environment and out of the clone's git config, but treat
@@ -28,7 +32,7 @@
 variables:
   SECUPDATER_GROUP: delivereasy
   SECUPDATER_TOPIC: secupdater
-  SECUPDATER_VERSION: "0.5.0" # the first release with `secupdater discover`
+  SECUPDATER_VERSION: "0.6.0" # the first release with `secupdater dashboard`
 
 workflow:
   rules:
@@ -106,3 +110,12 @@ update:
           ' < "projects/$id/audit.json" || failed=1
       done < projects/run.txt
       exit $failed
+
+dashboard:
+  image: ruby:3.4
+  needs: [discover, update]
+  # Even when an update failed, which is when it's most useful
+  when: always
+  script:
+    - gem install secupdater -v "$SECUPDATER_VERSION" --no-document
+    - secupdater dashboard --verbose projects
