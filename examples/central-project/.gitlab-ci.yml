@@ -33,6 +33,9 @@ variables:
   SECUPDATER_GROUP: delivereasy
   SECUPDATER_TOPIC: secupdater
   SECUPDATER_VERSION: "0.6.0" # the first release with `secupdater dashboard`
+  # Most secupdater MRs to have open in each project at once. Past it, new ones
+  # wait (most severe first) while existing ones still get kept up to date.
+  SECUPDATER_MAX_OPEN_MRS: "3"
 
 workflow:
   rules:
@@ -91,6 +94,7 @@ update:
         # The report goes in on stdin, as the dind daemon can't see this job's files
         docker run --rm -i \
           -e SECUPDATER_GITLAB_TOKEN -e SECUPDATER_CLONE_TOKEN -e SECUPDATER_VERSION \
+          -e SECUPDATER_MAX_OPEN_MRS \
           -e SECUPDATER_PROJECT_ID="$id" -e SECUPDATER_TARGET_BRANCH="$branch" -e CLONE_URL="$url" \
           "ruby:$ruby" sh -euc '
             cat > /tmp/audit.json

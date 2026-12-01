@@ -107,8 +107,10 @@ RSpec.describe "secupdater end to end" do
     it "exits 0, commits the new Gemfile.lock and opens one MR per vulnerable gem" do
       expect { run_cli }.not_to raise_error
 
-      expect(find_mr_stub).to have_been_requested.once
-      expect(find_open_secupdater_mrs_stub).to have_been_requested.once
+      # Once to check whether it'd open a new MR under the cap, and once to publish
+      expect(find_mr_stub).to have_been_requested.twice
+      # To look for an older version's MR, to count them for the cap, and to tidy up
+      expect(find_open_secupdater_mrs_stub).to have_been_requested.times(3)
       expect(create_commit_stub).to have_been_requested.once
       expect(create_mr_stub).to have_been_requested.once
       expect(File.read("Gemfile.lock")).to eq(lockfile("1.0.0"))

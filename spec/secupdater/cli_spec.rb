@@ -27,7 +27,7 @@ RSpec.describe Secupdater::CLI::Commands::Run do
       it "builds a Runner for rubygems at log level :warn and calls it with the advisories path" do
         run_cli("--ecosystem=rubygems", "audit.json")
 
-        expect(Secupdater::Runner).to have_received(:new).with(ecosystem: "rubygems", log_level: :warn, publisher: nil)
+        expect(Secupdater::Runner).to have_received(:new).with(ecosystem: "rubygems", log_level: :warn, publisher: nil, max_open_mrs: 3)
         expect(runner).to have_received(:call).with("audit.json")
       end
     end
@@ -45,6 +45,57 @@ RSpec.describe Secupdater::CLI::Commands::Run do
         run_cli("--ecosystem=rubygems", "--verbose", "--debug", "audit.json")
 
         expect(Secupdater::Runner).to have_received(:new).with(hash_including(log_level: :debug))
+      end
+    end
+
+    context "with --max-open-mrs" do
+      it "builds the Runner with that cap" do
+        run_cli("--ecosystem=rubygems", "--max-open-mrs=5", "audit.json")
+
+        expect(Secupdater::Runner).to have_received(:new).with(hash_including(max_open_mrs: 5))
+      end
+    end
+
+    context "with SECUPDATER_MAX_OPEN_MRS set" do
+      let(:env) { { "SECUPDATER_MAX_OPEN_MRS" => "7" } }
+
+      it "builds the Runner with that cap" do
+        run_cli("--ecosystem=rubygems", "audit.json")
+
+        expect(Secupdater::Runner).to have_received(:new).with(hash_including(max_open_mrs: 7))
+      end
+
+      it "prefers --max-open-mrs" do
+        run_cli("--ecosystem=rubygems", "--max-open-mrs=1", "audit.json")
+
+        expect(Secupdater::Runner).to have_received(:new).with(hash_including(max_open_mrs: 1))
+      end
+    end
+
+    context "with a --max-open-mrs that isn't a whole number" do
+      it "says so and exits non-zero" do
+        expect_exit(1) { run_cli("--ecosystem=rubygems", "--max-open-mrs=lots", "audit.json") }
+
+        expect(err.string).to eq("--max-open-mrs (or SECUPDATER_MAX_OPEN_MRS) must be a whole number, not \"lots\"\n")
+        expect(Secupdater::Runner).not_to have_received(:new)
+      end
+    end
+
+    context "with a negative SECUPDATER_MAX_OPEN_MRS" do
+      let(:env) { { "SECUPDATER_MAX_OPEN_MRS" => "-1" } }
+
+      it "says so and exits non-zero" do
+        expect_exit(1) { run_cli("--ecosystem=rubygems", "audit.json") }
+
+        expect(err.string).to include("SECUPDATER_MAX_OPEN_MRS) must be a whole number, not \"-1\"")
+      end
+    end
+
+    context "when updates were deferred by the cap" do
+      let(:runner) { instance_double(Secupdater::Runner, call: { "rack" => :deferred, "nokogiri" => :published }) }
+
+      it "doesn't exit non-zero" do
+        expect { run_cli("--ecosystem=rubygems", "audit.json") }.not_to raise_error
       end
     end
 
