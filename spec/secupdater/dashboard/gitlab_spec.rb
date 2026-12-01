@@ -2,7 +2,7 @@ require "secupdater"
 require "tmpdir"
 
 RSpec.describe Secupdater::Dashboard::Gitlab do
-  subject(:dashboard) { described_class.new("access_token", project: "delivereasy/secupdater", title: "secupdater dashboard", logger:) }
+  subject(:dashboard) { described_class.new("access_token", project: "delivereasy/secupdater", title: "secupdater dashboard", max_open_mrs: 3, logger:) }
 
   let(:log) { StringIO.new }
   let(:logger) { Dry.Logger(:test, stream: log, template: "[%<severity>s] %<message>s", level: :info) }
@@ -98,7 +98,7 @@ RSpec.describe Secupdater::Dashboard::Gitlab do
       expect(created_description).to eq(<<~MARKDOWN)
         <!-- secupdater:dashboard -->
 
-        secupdater updates this issue on each run of the central pipeline, so edits to it will be overwritten. :red_circle: needs someone to look at it, :hourglass: has an open MR for every advisory, :white_check_mark: has no advisories.
+        secupdater updates this issue on each run of the central pipeline, so edits to it will be overwritten. It keeps at most 3 MRs open per project, and queues the rest until one closes. :red_circle: needs someone to look at it, :hourglass: has an open or queued MR for every advisory, :white_check_mark: has no advisories.
 
         **1 project** checked · **2 advisories** in 1 project · **1 open MR** · **1 without an MR**
 
@@ -138,6 +138,63 @@ RSpec.describe Secupdater::Dashboard::Gitlab do
 
       expect(created_description).to include("| loofah | 2.21.0 | [CVE-2024-0001](https://example.com/CVE-2024-0001): XSS | unknown | no fix yet | [!7]")
       expect(created_description).to include("| :hourglass: | [delivereasy/core]")
+    end
+  end
+
+  context "with fewer open MRs than secupdater keeps open, none for an advisory with a fix" do
+    let(:merge_requests) { super().map { it.merge(description: "* cve/2024-1001\n") } }
+
+    it "shows it as missing an MR, and the project as needing a look" do
+      call
+
+      expect(created_description).to include("| >= 1.19.5 | none |", "| :red_circle: | [delivereasy/core]", "**2 without an MR**")
+      expect(created_description).not_to include("queued:", "queued**")
+    end
+  end
+
+  context "with as many open MRs as secupdater keeps open" do
+    let(:merge_requests) do
+      (1..3).map do |iid|
+        { iid:, title: "Upgrade RubyGems dependency rack", web_url: "https://gitlab.com/delivereasy/core/-/merge_requests/#{iid}", description: "* cve/2024-100#{iid}\n" }
+      end
+    end
+
+    it "shows the advisories with a fix as queued, not missing an MR" do
+      call
+
+      expect(created_description).to include(
+        "| nokogiri | 1.19.4 | [GHSA-3w22-6jfg-527w](https://github.com/advisories/GHSA-3w22-6jfg-527w): Nokogiri \\| libxml2 bug | high | >= 1.19.5 | queued: opens when fewer than 3 MRs are open |"
+      )
+      expect(created_description).to include("**3 open MRs** · **1 queued** · **1 without an MR**")
+    end
+
+    it "still shows the ones without a fix as missing an MR, and the project as needing a look" do
+      call
+
+      expect(created_description).to include("| loofah | 2.21.0 | [CVE-2024-0001](https://example.com/CVE-2024-0001): XSS | unknown | no fix yet | none |")
+      expect(created_description).to include("| :red_circle: | [delivereasy/core]")
+    end
+
+    context "and only queued advisories without an MR" do
+      let(:audit) { { results: [nokogiri] } }
+
+      it "shows the project as waiting, not needing a look" do
+        call
+
+        expect(created_description).to include("| :hourglass: | [delivereasy/core]")
+        expect(created_description).to include("**3 open MRs** · **1 queued**")
+        expect(created_description).not_to include("without an MR")
+      end
+
+      context "but an insecure gem source" do
+        let(:audit) { { results: [nokogiri, { type: "insecure_source", source: "http://rubygems.org/" }] } }
+
+        it "still shows the project as needing a look" do
+          call
+
+          expect(created_description).to include("| :red_circle: | [delivereasy/core]")
+        end
+      end
     end
   end
 
@@ -195,7 +252,7 @@ RSpec.describe Secupdater::Dashboard::Gitlab do
         projects.last.results = JSON.parse(audit.to_json)["results"]
         projects.last.merge_requests = JSON.parse(merge_requests.to_json)
         # GitLab drops the trailing newline
-        Secupdater::Dashboard::Report.new(projects).to_markdown.strip
+        Secupdater::Dashboard::Report.new(projects, max_open_mrs: 3).to_markdown.strip
       end
 
       it "leaves it alone, so its history doesn't fill up" do
