@@ -59,7 +59,10 @@ module Secupdater
           next unless result["type"] == "unpatched_gem"
 
           advisory = result["advisory"]
-          SecurityAdvisory.new(result["gem"]["name"], self.class.report_id(advisory), advisory["patched_versions"])
+          SecurityAdvisory.new(
+            result["gem"]["name"], self.class.report_id(advisory), advisory["patched_versions"],
+            advisory["title"], advisory["url"], advisory["criticality"]
+          )
         end.uniq # bundle-audit reports an advisory once per platform the gem is locked for
       end
 

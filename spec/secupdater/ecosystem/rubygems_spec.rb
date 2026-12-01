@@ -44,16 +44,22 @@ RSpec.describe Secupdater::Ecosystem::Rubygems do
             {
               type: "unpatched_gem",
               gem: { name: "css_parser", version: "1.0.0" },
-              advisory: { id: "CVE-2024-0001", cve: "2024-0001", osvdb: nil, ghsa: "abcd-efgh", patched_versions: [">= 1.1.0"] }
+              advisory: {
+                id: "CVE-2024-0001", cve: "2024-0001", osvdb: nil, ghsa: "abcd-efgh", patched_versions: [">= 1.1.0"],
+                title: "Regex DoS", url: "https://github.com/advisories/GHSA-abcd-efgh", criticality: "high"
+              }
             },
             { type: "insecure_source", source: "http://rubygems.org/" }
           ]
         }
       end
 
-      it "returns one advisory per unpatched gem with a joined cve/ghsa id and patched_versions" do
+      it "returns one advisory per unpatched gem with a joined cve/ghsa id, patched_versions and details for MR descriptions" do
         expect(rubygems.parse_advisories(StringIO.new(report.to_json))).to eq([
-          Secupdater::SecurityAdvisory.new("css_parser", "cve/2024-0001-ghsa/abcd-efgh", [">= 1.1.0"])
+          Secupdater::SecurityAdvisory.new(
+            "css_parser", "cve/2024-0001-ghsa/abcd-efgh", [">= 1.1.0"],
+            "Regex DoS", "https://github.com/advisories/GHSA-abcd-efgh", "high"
+          )
         ])
       end
     end

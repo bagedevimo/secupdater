@@ -18,6 +18,14 @@ module Secupdater
       # that dependency; reopening it or removing the label undoes that.
       LABEL = "secupdater"
 
+      def footer
+        <<~MARKDOWN.chomp
+          ---
+          Opened by secupdater, which keeps this MR up to date with `#{target_branch}` and sets it to merge once its pipeline passes. \
+          Closing it declines #{bump.dependency.name} #{bump.to}; reopen it or remove its `#{LABEL}` label to have it updated again.
+        MARKDOWN
+      end
+
       def run
         Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
           merge_requests = find_merge_requests(http)
