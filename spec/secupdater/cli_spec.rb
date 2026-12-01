@@ -269,7 +269,7 @@ RSpec.describe Secupdater::CLI::Commands::Dashboard do
   it "updates the dashboard issue in the pipeline's own project, and prints its URL" do
     run_cli("projects")
 
-    expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", project: "42", title: "secupdater dashboard", logger: anything)
+    expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", project: "42", title: "secupdater dashboard", max_open_mrs: 3, logger: anything)
     expect(dashboard).to have_received(:call).with("projects")
     expect(out.string).to eq("https://gitlab.com/issue/1\n")
   end
@@ -278,6 +278,44 @@ RSpec.describe Secupdater::CLI::Commands::Dashboard do
     run_cli("--project=delivereasy/secupdater", "--title=Security", "projects")
 
     expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", hash_including(project: "delivereasy/secupdater", title: "Security"))
+  end
+
+  context "with SECUPDATER_MAX_OPEN_MRS" do
+    let(:env) { super().merge("SECUPDATER_MAX_OPEN_MRS" => "5") }
+
+    it "takes the cap from it, as secupdater run does" do
+      run_cli("projects")
+
+      expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", hash_including(max_open_mrs: 5))
+    end
+
+    it "prefers --max-open-mrs" do
+      run_cli("--max-open-mrs=2", "projects")
+
+      expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", hash_including(max_open_mrs: 2))
+    end
+  end
+
+  context "with a --max-open-mrs that isn't a number" do
+    it "says so and exits non-zero" do
+      expect_exit(1) { run_cli("--max-open-mrs=lots", "projects") }
+
+      expect(err.string).to eq("--max-open-mrs (or SECUPDATER_MAX_OPEN_MRS) must be a whole number, not \"lots\"\n")
+    end
+  end
+
+  context "with a negative --max-open-mrs" do
+    it "says so and exits non-zero" do
+      expect_exit(1) { run_cli("--max-open-mrs=-1", "projects") }
+
+      expect(err.string).to eq("--max-open-mrs (or SECUPDATER_MAX_OPEN_MRS) must be a whole number, not \"-1\"\n")
+    end
+  end
+
+  it "allows a cap of 0" do
+    run_cli("--max-open-mrs=0", "projects")
+
+    expect(Secupdater::Dashboard::Gitlab).to have_received(:new).with("token", hash_including(max_open_mrs: 0))
   end
 
   context "when a project's MRs couldn't be listed" do

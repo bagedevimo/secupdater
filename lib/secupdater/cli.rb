@@ -96,22 +96,34 @@ module Secupdater
 
         option :project, desc: "GitLab project (ID or path) for the issue, by default CI_PROJECT_ID"
         option :title, default: "secupdater dashboard", desc: "The issue's title"
+        option :max_open_mrs, desc: "The most open secupdater MRs secupdater run keeps per project, by default SECUPDATER_MAX_OPEN_MRS or 3"
         option :verbose, type: :boolean, default: false
 
         argument :input, required: true, desc: "Directory secupdater discover wrote to, with each project's audit.json added"
 
-        def call(input:, title:, verbose:, project: nil, **)
+        def call(input:, title:, verbose:, project: nil, max_open_mrs: nil, **)
           token = ENV.fetch("SECUPDATER_GITLAB_TOKEN") { raise Secupdater::Error, "SECUPDATER_GITLAB_TOKEN isn't set" }
           project ||= ENV.fetch("CI_PROJECT_ID") { raise Secupdater::Error, "--project is required outside GitLab CI, e.g. --project=my-group/secupdater" }
           logger = Secupdater.build_logger(log_level: verbose ? :info : :warn)
 
-          dashboard = Secupdater::Dashboard::Gitlab.new(token, project:, title:, logger:)
+          dashboard = Secupdater::Dashboard::Gitlab.new(token, project:, title:, max_open_mrs: max_open_mrs_from(max_open_mrs), logger:)
           out.puts dashboard.call(input)
 
           exit(1) if dashboard.failures.any?
         rescue Secupdater::Error => e
           err.puts e.message
           exit(1)
+        end
+
+        private
+
+        # The same variable as secupdater run's, so the two can't disagree in
+        # the central pipeline
+        def max_open_mrs_from(option)
+          value = option || ENV.fetch("SECUPDATER_MAX_OPEN_MRS", "3")
+          Integer(value, 10).tap { raise ArgumentError if it.negative? }
+        rescue ArgumentError, TypeError
+          raise Secupdater::Error, "--max-open-mrs (or SECUPDATER_MAX_OPEN_MRS) must be a whole number, not #{value.inspect}"
         end
       end
 

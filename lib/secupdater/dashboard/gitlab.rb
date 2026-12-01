@@ -20,12 +20,13 @@ module Secupdater
       # As Publisher::Gitlab::LABEL
       MERGE_REQUEST_LABEL = "secupdater"
 
-      attr_reader :access_token, :project, :title, :logger, :failures
+      attr_reader :access_token, :project, :title, :max_open_mrs, :logger, :failures
 
-      def initialize(access_token, project:, title:, logger:)
+      def initialize(access_token, project:, title:, max_open_mrs:, logger:)
         @access_token = access_token
         @project = project
         @title = title
+        @max_open_mrs = max_open_mrs
         @logger = logger
         @failures = []
       end
@@ -43,7 +44,7 @@ module Secupdater
             failures << project.path
           end
 
-          publish(http, Report.new(projects).to_markdown)
+          publish(http, Report.new(projects, max_open_mrs:).to_markdown)
         end
       end
 

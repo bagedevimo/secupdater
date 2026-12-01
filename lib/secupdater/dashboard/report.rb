@@ -29,15 +29,28 @@ module Secupdater
 
         def uncovered_advisories = advisories.reject { merge_request_for(it) }
 
-        def needs_attention? = results.nil? || merge_requests.nil? || uncovered_advisories.any? || insecure_sources.any?
+        # secupdater holds back updates while the project has max_open_mrs MRs
+        # open, so these will get one once an MR closes. Ones with no fix won't.
+        def queued_advisories(max_open_mrs)
+          return [] if merge_requests.to_a.size < max_open_mrs
+
+          uncovered_advisories.select { it.dig("advisory", "patched_versions").to_a.any? }
+        end
+
+        def needs_attention?(max_open_mrs)
+          results.nil? || merge_requests.nil? || (uncovered_advisories - queued_advisories(max_open_mrs)).any? || insecure_sources.any?
+        end
       end
 
       MARKER = "<!-- secupdater:dashboard -->"
 
-      attr_reader :projects
+      attr_reader :projects, :max_open_mrs
 
-      def initialize(projects)
+      # max_open_mrs: as secupdater run's, so the dashboard knows which
+      # advisories are waiting for an MR to close rather than missing one
+      def initialize(projects, max_open_mrs:)
         @projects = projects.sort_by(&:path)
+        @max_open_mrs = max_open_mrs
       end
 
       def to_markdown
@@ -51,14 +64,16 @@ module Secupdater
 
       def intro
         "secupdater updates this issue on each run of the central pipeline, so edits to it will be overwritten. " \
-          ":red_circle: needs someone to look at it, :hourglass: has an open MR for every advisory, " \
+          "It keeps at most #{pluralize(max_open_mrs, "MR")} open per project, and queues the rest until one closes. " \
+          ":red_circle: needs someone to look at it, :hourglass: has an open or queued MR for every advisory, " \
           ":white_check_mark: has no advisories."
       end
 
       def summary
         advisories = checked.sum { it.advisories.size }
         affected = checked.count { it.advisories.any? }
-        uncovered = checked.sum { it.uncovered_advisories.size }
+        queued = checked.sum { it.queued_advisories(max_open_mrs).size }
+        uncovered = checked.sum { it.uncovered_advisories.size } - queued
         merge_requests = checked.sum { it.merge_requests.to_a.size }
 
         parts = [
@@ -66,6 +81,7 @@ module Secupdater
           "**#{pluralize(advisories, "advisory", "advisories")}** in #{pluralize(affected, "project")}",
           "**#{pluralize(merge_requests, "open MR")}**"
         ]
+        parts << "**#{queued} queued**" if queued.positive?
         parts << "**#{uncovered} without an MR**" if uncovered.positive?
         parts.join(" · ")
       end
@@ -83,7 +99,7 @@ module Secupdater
       end
 
       def icon(project)
-        if project.needs_attention? then ":red_circle:"
+        if project.needs_attention?(max_open_mrs) then ":red_circle:"
         elsif project.advisories.any? then ":hourglass:"
         else ":white_check_mark:"
         end
@@ -102,6 +118,7 @@ module Secupdater
       def advisories_table(project)
         return if project.advisories.empty?
 
+        queued = project.queued_advisories(max_open_mrs)
         rows = project.advisories.map do |result|
           advisory = result["advisory"]
           merge_request = project.merge_request_for(result)
@@ -111,7 +128,10 @@ module Secupdater
             [link(advisory["id"], advisory["url"]), advisory["title"]].compact.join(": "),
             advisory["criticality"] || "unknown",
             advisory["patched_versions"].to_a.join(", ").then { it.empty? ? "no fix yet" : it },
-            merge_request ? link("!#{merge_request["iid"]}", merge_request["web_url"]) : "none"
+            if merge_request then link("!#{merge_request["iid"]}", merge_request["web_url"])
+            elsif queued.include?(result) then "queued: opens when fewer than #{max_open_mrs} MRs are open"
+            else "none"
+            end
           )
         end
 
