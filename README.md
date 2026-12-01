@@ -32,7 +32,7 @@ To install this gem onto your local machine, run `bundle exec rake install`. Rel
 
 ## Contributing
 
-Bug reports and pull requests are welcome on GitHub at https://github.com/[USERNAME]/secupdater.
+Bug reports and pull requests are welcome on GitHub at https://github.com/bagedevimo/secupdater. Commit messages need a Conventional Commits prefix; see [AGENTS.md](AGENTS.md#commit-messages).
 
 ## License
 
