@@ -6,8 +6,14 @@
 #   1. Create a group access token on the group with the Developer role and the
 #      `api` scope, and add it to this project as a masked CI/CD variable called
 #      SECUPDATER_GITLAB_TOKEN.
-#   2. Set SECUPDATER_GROUP and SECUPDATER_VERSION below.
-#   3. Add a pipeline schedule (e.g. hourly) to this project.
+#   2. If any opted-in project's Gemfile has gems from private GitLab
+#      repositories (e.g. `git: "git@gitlab.com:my-group/my-gem.git"`), create a
+#      second group access token with only the `read_repository` scope, and add
+#      it as a masked variable called SECUPDATER_CLONE_TOKEN. Unlike
+#      SECUPDATER_GITLAB_TOKEN, `bundle lock` (and so the project's Gemfile) can
+#      read it, which is why it's a separate read-only token.
+#   3. Set SECUPDATER_GROUP and SECUPDATER_VERSION below.
+#   4. Add a pipeline schedule (e.g. hourly) to this project.
 #
 # The discover job audits every opted-in project's Gemfile.lock. The update job
 # then runs secupdater, in a container on that project's own Ruby, for each one
@@ -80,7 +86,7 @@ update:
         echo "== $path (Ruby $ruby)"
         # The report goes in on stdin, as the dind daemon can't see this job's files
         docker run --rm -i \
-          -e SECUPDATER_GITLAB_TOKEN -e SECUPDATER_VERSION \
+          -e SECUPDATER_GITLAB_TOKEN -e SECUPDATER_CLONE_TOKEN -e SECUPDATER_VERSION \
           -e SECUPDATER_PROJECT_ID="$id" -e SECUPDATER_TARGET_BRANCH="$branch" -e CLONE_URL="$url" \
           "ruby:$ruby" sh -euc '
             cat > /tmp/audit.json
@@ -88,6 +94,13 @@ update:
               "https://oauth2:${SECUPDATER_GITLAB_TOKEN}@${CLONE_URL#https://}" /repo
             cd /repo
             git remote remove origin # takes the token out of .git/config
+            if [ -n "${SECUPDATER_CLONE_TOKEN:-}" ]; then
+              # Lets bundle lock fetch git gems from private GitLab repositories,
+              # over HTTPS with the read-only clone token
+              git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
+              git config --global credential.https://gitlab.com.username oauth2
+              git config --global credential.https://gitlab.com.helper "!f() { echo password=\$SECUPDATER_CLONE_TOKEN; }; f"
+            fi
             gem install secupdater -v "$SECUPDATER_VERSION" --no-document --silent
             secupdater run --ecosystem=rubygems --verbose /tmp/audit.json
           ' < "projects/$id/audit.json" || failed=1
