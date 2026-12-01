@@ -28,11 +28,11 @@ TODO: Write usage instructions here
 
 After checking out the repo, run `bin/setup` to install dependencies. You can also run `bin/console` for an interactive prompt that will allow you to experiment.
 
-To install this gem onto your local machine, run `bundle exec rake install`. Releases go through [release-please](https://github.com/googleapis/release-please): write commits as [Conventional Commits](https://www.conventionalcommits.org) (`feat:` for features, `fix:` for fixes, `feat!:` for breaking changes; anything else, like `chore:`, stays out of the changelog). release-please keeps a release PR open that collects them into `CHANGELOG.md` and the next version. Merge it when you want to release: the gem goes to [rubygems.org](https://rubygems.org) and onto the GitHub release (`.github/workflows/release.yml`).
+To install this gem onto your local machine, run `bundle exec rake install`. Releases go through [release-please](https://github.com/googleapis/release-please): PRs are squash-merged, so give each PR title a [Conventional Commits](https://www.conventionalcommits.org) prefix (`feat:` for features, `fix:` for fixes, `feat!:` for breaking changes; anything else, like `chore:`, stays out of the changelog). release-please keeps a release PR open that collects them into `CHANGELOG.md` and the next version. Merge it when you want to release: the gem goes to [rubygems.org](https://rubygems.org) and onto the GitHub release (`.github/workflows/release.yml`).
 
 ## Contributing
 
-Bug reports and pull requests are welcome on GitHub at https://github.com/bagedevimo/secupdater. Commit messages need a Conventional Commits prefix; see [AGENTS.md](AGENTS.md#commit-messages).
+Bug reports and pull requests are welcome on GitHub at https://github.com/bagedevimo/secupdater. PR titles need a Conventional Commits prefix; see [AGENTS.md](AGENTS.md#commit-messages).
 
 ## License
 
