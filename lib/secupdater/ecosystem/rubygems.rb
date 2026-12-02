@@ -10,8 +10,15 @@ module Secupdater
       UNRETRYABLE_EXIT_CODES = [10, 11, 13, 14, 17, 18].freeze
 
       def self.ecosystem_name = "RubyGems"
+      def self.runtimes = [:ruby]
 
       def manifest_paths = ["Gemfile.lock"]
+
+      # Without a kind, as before there were other ecosystems, so their open
+      # MRs are still recognised. Gem names never contain "/", which keeps
+      # other ecosystems' security/<kind>/ branches out.
+      def branch_prefix = "security/"
+      def branch_pattern = %r{\Asecurity/(?<name>[^/]+)-(?<version>[^-]+)\z}
 
       def snapshot
         Bundler::LockfileParser.new(lockfile)

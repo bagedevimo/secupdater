@@ -35,7 +35,7 @@ module Secupdater
 
       results = publish(candidates)
 
-      publisher&.finish(deps_needing_checking.keys)&.each { logger.info it }
+      publisher&.finish(ecosystem, deps_needing_checking.keys)&.each { logger.info it }
 
       deps_needing_checking.keys.to_h { [it, results.fetch(it)] }
     end
@@ -154,9 +154,7 @@ module Secupdater
     end
 
     def fixes?(bump, advisories)
-      advisories.all? do |advisory|
-        advisory.patched_versions.any? { ecosystem.satisfies_requirement?(bump.to, it) }
-      end
+      advisories.all? { ecosystem.fixes?(bump.to, it) }
     end
 
     def publish_candidate(candidate, covered)
@@ -174,7 +172,7 @@ module Secupdater
       return :resolved unless publisher
 
       # Updating or replacing an MR that's already open never counts towards the cap
-      new_merge_request = max_open_mrs && !publisher.merge_request_open_for?(candidate.bump)
+      new_merge_request = max_open_mrs && !publisher.merge_request_open_for?(ecosystem, candidate.bump)
       if new_merge_request && open_slots <= 0
         logger.warn "#{candidate.name}: deferred, it'll open once fewer than #{max_open_mrs} secupdater MRs are open"
         return :deferred

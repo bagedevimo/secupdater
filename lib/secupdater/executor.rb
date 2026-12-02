@@ -7,10 +7,11 @@ module Secupdater
   # [output, status] like Open3.capture2e, keeping the command's exit code. A
   # nil env value means unset.
   module Executor
-    def self.resolve(name, env)
+    # runtimes: those the ecosystem runs commands with (see Ecosystem.runtimes)
+    def self.resolve(name, env, runtimes:)
       case name
       when "local" then Local.new
-      when "docker" then Docker.from_env(env)
+      when "docker" then Docker.from_env(env, runtimes:)
       else raise Secupdater::Error, "Unknown executor: #{name}"
       end
     end
@@ -43,17 +44,18 @@ module Secupdater
     # have the repo mounted at the same path as here, and neither the GitLab
     # token nor the Docker socket. They get only the env given, never ours.
     class Docker
-      CONTAINER_VARIABLES = { ruby: "SECUPDATER_RUBY_CONTAINER" }.freeze
+      CONTAINER_VARIABLES = { ruby: "SECUPDATER_RUBY_CONTAINER", node: "SECUPDATER_NODE_CONTAINER" }.freeze
 
       attr_reader :containers
 
       # Each runtime's container is only checked when a command needs it, but
-      # one with none at all is misconfigured even if there's nothing to update.
-      # CI expands an undefined variable to "", so that's unset too.
-      def self.from_env(env)
+      # missing one the ecosystem runs is misconfigured even if there's nothing
+      # to update. CI expands an undefined variable to "", so that's unset too.
+      def self.from_env(env, runtimes:)
         containers = CONTAINER_VARIABLES.transform_values { env[it] }.reject { |_, name| name.to_s.empty? }
-        if containers.empty?
-          raise Secupdater::Error, "--executor=docker needs #{CONTAINER_VARIABLES.values.join(" or ")} set to a running container"
+        missing = runtimes.reject { containers.key?(it) }.map { CONTAINER_VARIABLES.fetch(it) }
+        if missing.any?
+          raise Secupdater::Error, "--executor=docker needs #{missing.join(" and ")} set to a running container"
         end
 
         new(containers:)

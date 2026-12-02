@@ -16,8 +16,10 @@ require_relative "secupdater/dashboard/report"
 require_relative "secupdater/dashboard/gitlab"
 
 module Secupdater
-  # title, url and criticality are optional, for MR descriptions
-  SecurityAdvisory = Struct.new(:name, :report_id, :patched_versions, :title, :url, :criticality) do
+  # title, url and criticality are optional, for MR descriptions.
+  # vulnerable_versions is for ecosystems whose advisories give the vulnerable
+  # range rather than patched versions.
+  SecurityAdvisory = Struct.new(:name, :report_id, :patched_versions, :title, :url, :criticality, :vulnerable_versions) do
     def to_s
       "#{name} #{report_id}"
     end

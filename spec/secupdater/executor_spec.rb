@@ -4,24 +4,42 @@ require "tmpdir"
 RSpec.describe Secupdater::Executor do
   let(:status) { instance_double(Process::Status, success?: true, exitstatus: 0) }
 
-  describe ".resolve(name, env)" do
+  describe ".resolve(name, env, runtimes:)" do
     it "returns a Local executor for 'local'" do
-      expect(described_class.resolve("local", {})).to be_a(Secupdater::Executor::Local)
+      expect(described_class.resolve("local", {}, runtimes: [:ruby])).to be_a(Secupdater::Executor::Local)
     end
 
     it "returns a Docker executor for 'docker', with the Ruby container from SECUPDATER_RUBY_CONTAINER" do
-      expect(described_class.resolve("docker", { "SECUPDATER_RUBY_CONTAINER" => "sidecar" }))
+      expect(described_class.resolve("docker", { "SECUPDATER_RUBY_CONTAINER" => "sidecar" }, runtimes: [:ruby]))
         .to be_a(Secupdater::Executor::Docker).and(have_attributes(containers: { ruby: "sidecar" }))
+    end
+
+    it "returns a Docker executor with the Node container from SECUPDATER_NODE_CONTAINER, for ecosystems that run Node" do
+      expect(described_class.resolve("docker", { "SECUPDATER_NODE_CONTAINER" => "node-sidecar" }, runtimes: [:node]))
+        .to have_attributes(containers: { node: "node-sidecar" })
     end
 
     it "raises Secupdater::Error naming the variable for 'docker' without a container, or an empty one from CI" do
       [{}, { "SECUPDATER_RUBY_CONTAINER" => "" }].each do |env|
-        expect { described_class.resolve("docker", env) }.to raise_error(Secupdater::Error, /SECUPDATER_RUBY_CONTAINER/)
+        expect { described_class.resolve("docker", env, runtimes: [:ruby]) }.to raise_error(Secupdater::Error, /SECUPDATER_RUBY_CONTAINER/)
       end
     end
 
+    it "only needs the containers for the runtimes the ecosystem runs, naming the missing ones" do
+      expect { described_class.resolve("docker", { "SECUPDATER_NODE_CONTAINER" => "node-sidecar" }, runtimes: [:ruby]) }
+        .to raise_error(Secupdater::Error) do
+          expect(it.message).to include("SECUPDATER_RUBY_CONTAINER")
+          expect(it.message).not_to include("SECUPDATER_NODE_CONTAINER")
+        end
+      expect { described_class.resolve("docker", { "SECUPDATER_RUBY_CONTAINER" => "sidecar" }, runtimes: [:node]) }
+        .to raise_error(Secupdater::Error) do
+          expect(it.message).to include("SECUPDATER_NODE_CONTAINER")
+          expect(it.message).not_to include("SECUPDATER_RUBY_CONTAINER")
+        end
+    end
+
     it "raises Secupdater::Error for anything else" do
-      expect { described_class.resolve("podman", {}) }.to raise_error(Secupdater::Error, "Unknown executor: podman")
+      expect { described_class.resolve("podman", {}, runtimes: [:ruby]) }.to raise_error(Secupdater::Error, "Unknown executor: podman")
     end
   end
 

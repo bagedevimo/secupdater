@@ -3,6 +3,9 @@ module Secupdater
     def self.ecosystem_name = raise NotImplementedError
     def ecosystem_name = self.class.ecosystem_name
 
+    # What the executor runs commands with (keys of Executor::Docker::CONTAINER_VARIABLES)
+    def self.runtimes = raise NotImplementedError
+
     def manifest_paths = raise NotImplementedError
     def run_update(names, level) = raise NotImplementedError
     def snapshot = raise NotImplementedError
@@ -12,6 +15,32 @@ module Secupdater
 
     def update_levels = [:patch, :minor, :major]
 
+    # Whether the version an update locked the dependency at fixes the
+    # advisory. version is whatever diff_snapshot gave as the dependency's
+    # new version, which needn't be a single version.
+    def fixes?(version, advisory)
+      advisory.patched_versions.any? { satisfies_requirement?(version, it) }
+    end
+
+    # MR branches are security/<kind>/<name>-<version>, so each ecosystem's
+    # runs only touch their own MRs
+    def branch_prefix = "security/#{ecosystem_name.downcase}/"
+
+    # The version a branch names, e.g. one of several locked at once
+    def branch_version(version) = version.to_s
+
+    def branch_name(name, version) = "#{branch_prefix}#{name}-#{branch_version(version)}"
+
+    # The dependency a branch from #branch_name is for, or nil if it isn't one
+    def dependency_from_branch(branch) = branch[branch_pattern, :name]
+
+    # npm-style names, which may have an @scope/, and semver versions, which
+    # may contain "-" too (e.g. 1.0.0-beta.1), so it's the version that has to
+    # match exactly
+    def branch_pattern
+      %r{\A#{Regexp.escape(branch_prefix)}(?<name>(?:@[^/]+/)?[^/@]+)-(?<version>\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?)\z}
+    end
+
     # Runs anything that executes the repo's code
     attr_reader :executor
 
@@ -19,10 +48,11 @@ module Secupdater
       @executor = executor
     end
 
-    def self.resolve(name, executor: Executor::Local.new)
-      klass = self.subclasses.detect { it.ecosystem_name.downcase == name.downcase }
-      raise Secupdater::Error, "Unknown ecosystem: #{name}" unless klass
-      klass.new(executor:)
+    def self.resolve(name, executor: Executor::Local.new) = class_for(name).new(executor:)
+
+    # Without building one, e.g. to check the executor can run its runtimes first
+    def self.class_for(name)
+      subclasses.detect { it.ecosystem_name.downcase == name.downcase } or raise Secupdater::Error, "Unknown ecosystem: #{name}"
     end
 
     def try_update(names, level:)
