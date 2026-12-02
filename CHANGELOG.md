@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.9.0](https://github.com/bagedevimo/secupdater/compare/v0.8.0...v0.9.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* only set MRs to auto-merge when they need approval, so they never merge unreviewed
+
+### Features
+
+* only set MRs to auto-merge when they need approval, so they never merge unreviewed ([a2392da](https://github.com/bagedevimo/secupdater/commit/a2392da318213f4d21e7c98d20f23e70c5a153e4))
+
+
+### Bug Fixes
+
+* warn instead of failing the run when the token isn't allowed to merge an MR ([a2392da](https://github.com/bagedevimo/secupdater/commit/a2392da318213f4d21e7c98d20f23e70c5a153e4))
+
 ## [0.8.0](https://github.com/bagedevimo/secupdater/compare/v0.7.0...v0.8.0) (2026-12-02)
 
 
