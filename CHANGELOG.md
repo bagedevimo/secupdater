@@ -6,9 +6,7 @@
 ### Features
 
 * add --executor=docker, so bundle commands run in a sidecar container that never sees the GitLab token ([#14](https://github.com/bagedevimo/secupdater/issues/14)) ([2b995a2](https://github.com/bagedevimo/secupdater/commit/2b995a274e8e356d0e339e2f03300b5a36aa8c8b))
-* cap open secupdater MRs per project, opening the most severe first ([e318403](https://github.com/bagedevimo/secupdater/commit/e3184035723eeb735bffcd894fba12b340d41e9d))
 * cap open secupdater MRs per project, opening the most severe first ([a6f5b6c](https://github.com/bagedevimo/secupdater/commit/a6f5b6cc5322a159febcb2d180eaeb9280f55746))
-* show advisories queued by the MR cap on the dashboard ([cd7280b](https://github.com/bagedevimo/secupdater/commit/cd7280b6e28396f2f46e15e297ea9dcd5e2168fb))
 * show advisories queued by the MR cap on the dashboard ([face611](https://github.com/bagedevimo/secupdater/commit/face61197846a551fc85a297f2d408d76af556d7))
 
 ## 0.7.0 (2026-12-01)
