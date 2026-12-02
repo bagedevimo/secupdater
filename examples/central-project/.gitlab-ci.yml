@@ -16,23 +16,31 @@
 #   4. Add a pipeline schedule (e.g. hourly) to this project.
 #
 # The discover job audits every opted-in project's Gemfile.lock. The update job
-# then runs secupdater, in a container on that project's own Ruby, for each one
-# with advisories or with open secupdater MRs (so it can close the ones that are
-# no longer needed).
+# then runs secupdater for each one with advisories or with open secupdater MRs
+# (so it can close the ones that are no longer needed).
 #
 # The dashboard job then keeps a confidential issue in this project (labelled
 # secupdater-dashboard) up to date with every opted-in project, its advisories
 # and its open secupdater MRs.
 #
 # Anyone who can push to an opted-in project's default branch can change the
-# Gemfile that `bundle lock` evaluates here. secupdater keeps the token out of
-# that process's environment and out of the clone's git config, but treat
-# opting in as trusting that project with the token.
+# Gemfile that `bundle lock` evaluates here, and so run code in this job. So the
+# update job runs secupdater (with SECUPDATER_GITLAB_TOKEN) in one container,
+# and the project's bundle commands in a second one on the project's own Ruby,
+# with no GitLab token, no Docker socket and all capabilities dropped. The
+# Gemfile's code can still:
+#   - read SECUPDATER_CLONE_TOKEN, if it's set
+#   - reach the network
+#   - change any file in the clone, which secupdater then reads and turns into
+#     an MR, so review secupdater MRs like any other (the job removes .git
+#     first, so there's no git config to plant)
+#   - attack the runner host's kernel, as containers share it
+# so opting in still means trusting that project with the runner.
 
 variables:
   SECUPDATER_GROUP: delivereasy
   SECUPDATER_TOPIC: secupdater
-  SECUPDATER_VERSION: "0.6.0" # the first release with `secupdater dashboard`
+  SECUPDATER_VERSION: "0.9.0" # the first release with `secupdater run --executor`
   # Most secupdater MRs to have open in each project at once. Past it, new ones
   # wait (most severe first) while existing ones still get kept up to date.
   SECUPDATER_MAX_OPEN_MRS: "3"
@@ -79,40 +87,86 @@ discover:
     expire_in: 1 day
 
 update:
-  image: docker:27
-  services: [docker:27-dind]
+  # Needs the runner host's Docker daemon, not Docker-in-Docker: secupdater runs
+  # in its own container and has to reach the same daemon to run the bundle
+  # commands. Mount the host's socket into this job (e.g. `volumes =
+  # ["/var/run/docker.sock:/var/run/docker.sock"]` in the runner's config.toml).
+  image: docker:29-cli
   variables:
-    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_HOST: unix:///var/run/docker.sock
+    # The socket's path on the host, which is what the secupdater container
+    # mounts, as the host's daemon resolves bind mounts. Only differs from
+    # DOCKER_HOST's path if the runner mounts it somewhere else in this job.
+    HOST_DOCKER_SOCKET: /var/run/docker.sock
   needs: [discover]
+  # One at a time, as overlapping pipelines would race each other on the same
+  # MRs and on SECUPDATER_MAX_OPEN_MRS
+  resource_group: secupdater
   # Still update the projects discover could check when it couldn't check them all
   when: always
   script:
+    # Fails fast if the Docker socket isn't there, even when there's nothing to update
+    - docker version --format 'Docker {{.Server.Version}}'
+    # resource_group means no other update job is running, so these are a dead job's leftovers
+    - docker ps --all --quiet --filter label=secupdater.central=1 | xargs -r docker rm -f
+    - docker volume ls --quiet --filter label=secupdater.central=1 | xargs -r docker volume rm
     - |
       failed=0
-      while read -r id path branch ruby url; do
+      # run.txt on fd 3, so nothing in the loop can read the rest of it
+      while read -r id path branch ruby url <&3; do
         echo "== $path (Ruby $ruby)"
-        # The report goes in on stdin, as the dind daemon can't see this job's files
-        docker run --rm -i \
-          -e SECUPDATER_GITLAB_TOKEN -e SECUPDATER_CLONE_TOKEN -e SECUPDATER_VERSION \
-          -e SECUPDATER_MAX_OPEN_MRS \
-          -e SECUPDATER_PROJECT_ID="$id" -e SECUPDATER_TARGET_BRANCH="$branch" -e CLONE_URL="$url" \
-          "ruby:$ruby" sh -euc '
-            cat > /tmp/audit.json
-            git clone --quiet --depth 1 --branch "$SECUPDATER_TARGET_BRANCH" \
-              "https://oauth2:${SECUPDATER_GITLAB_TOKEN}@${CLONE_URL#https://}" /repo
-            cd /repo
-            git remote remove origin # takes the token out of .git/config
-            if [ -n "${SECUPDATER_CLONE_TOKEN:-}" ]; then
-              # Lets bundle lock fetch git gems from private GitLab repositories,
-              # over HTTPS with the read-only clone token
-              git config --global url."https://gitlab.com/".insteadOf "git@gitlab.com:"
-              git config --global credential.https://gitlab.com.username oauth2
-              git config --global credential.https://gitlab.com.helper "!f() { echo password=\$SECUPDATER_CLONE_TOKEN; }; f"
-            fi
-            gem install secupdater -v "$SECUPDATER_VERSION" --no-document --silent
-            secupdater run --ecosystem=rubygems --verbose /tmp/audit.json
-          ' < "projects/$id/audit.json" || failed=1
-      done < projects/run.txt
+        # The job ID keeps these names from clashing with any other job's
+        name="secupdater-$CI_JOB_ID-$id"
+        # In a subshell, so the trap removes this project's containers when it's
+        # done. `|| exit` because set -e doesn't apply in a subshell before `||`.
+        (
+          cleanup() {
+            docker rm -f "$name-ruby" > /dev/null 2>&1
+            docker volume rm "$name" > /dev/null 2>&1
+            true
+          }
+          trap cleanup EXIT
+
+          docker volume create --label secupdater.central=1 "$name" > /dev/null || exit
+          # Runs the project's bundle commands, so its Gemfile. No GitLab token
+          # or Docker socket, and the clone at the same path as secupdater's.
+          docker run --detach --name "$name-ruby" --label secupdater.central=1 --cap-drop ALL --security-opt no-new-privileges \
+            --volume "$name:/repo" --workdir /repo "ruby:$ruby" sleep infinity > /dev/null || exit
+          if [ -n "${SECUPDATER_CLONE_TOKEN:-}" ]; then
+            # Lets bundle lock fetch git gems from private GitLab repositories,
+            # over HTTPS with the read-only clone token
+            docker exec --env SECUPDATER_CLONE_TOKEN "$name-ruby" sh -euc '
+              url="https://oauth2:${SECUPDATER_CLONE_TOKEN}@gitlab.com/"
+              git config --global url."$url".insteadOf "git@gitlab.com:"
+              git config --global --add url."$url".insteadOf "https://gitlab.com/"
+            ' || exit
+          fi
+
+          # Runs secupdater, which runs the bundle commands with `docker exec` in
+          # the Ruby container. The report goes in on stdin, as the host's
+          # Docker daemon can't see this job's files.
+          docker run --rm --interactive \
+            --volume "$HOST_DOCKER_SOCKET:/var/run/docker.sock" --volume "$name:/repo" \
+            --env SECUPDATER_GITLAB_TOKEN --env SECUPDATER_VERSION --env SECUPDATER_MAX_OPEN_MRS \
+            --env SECUPDATER_PROJECT_ID="$id" --env SECUPDATER_TARGET_BRANCH="$branch" --env CLONE_URL="$url" \
+            --env SECUPDATER_RUBY_CONTAINER="$name-ruby" \
+            docker:29-cli sh -euc '
+              cat > /tmp/audit.json
+              # secupdater needs Bundler to read Gemfile.lock
+              apk add --no-cache --quiet ruby ruby-bundler git
+              git clone --quiet --depth 1 --branch "$SECUPDATER_TARGET_BRANCH" \
+                "https://oauth2:${SECUPDATER_GITLAB_TOKEN}@${CLONE_URL#https://}" /repo
+              cd /repo
+              # Records the commit, then removes .git (and the token in its
+              # config): the Ruby container can write to the clone, so could
+              # plant git config that runs here, next to the token, on any git command
+              export SECUPDATER_HEAD_COMMIT="$(git rev-parse --verify HEAD)"
+              rm -rf .git
+              gem install secupdater -v "$SECUPDATER_VERSION" --no-document --silent
+              secupdater run --executor=docker --ecosystem=rubygems --verbose /tmp/audit.json
+            ' < "projects/$id/audit.json"
+        ) || failed=1
+      done 3< projects/run.txt
       exit $failed
 
 dashboard:
