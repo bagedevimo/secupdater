@@ -11,12 +11,13 @@ module UpdateSpec
   class FakeEcosystem
     LOCKFILE = "Gemfile.lock"
 
-    attr_reader :outcomes, :lockfiles_seen, :attempts
+    attr_reader :outcomes, :lockfiles_seen, :attempts, :fix_checks
 
     def initialize(outcomes)
       @outcomes = outcomes
       @lockfiles_seen = {}
       @attempts = []
+      @fix_checks = []
     end
 
     def update_levels = [:patch, :minor, :major]
@@ -60,8 +61,9 @@ module UpdateSpec
       end
     end
 
-    def satisfies_requirement?(version, requirement)
-      Gem::Requirement.create(requirement).satisfied_by?(Gem::Version.create(version))
+    def fixes?(version, advisory)
+      fix_checks << [version, advisory]
+      advisory.patched_versions.any? { Gem::Requirement.create(it).satisfied_by?(Gem::Version.create(version)) }
     end
   end
 end
@@ -303,6 +305,17 @@ RSpec.describe Secupdater::Update do
       end
     end
 
+    context "checking whether an update fixes the advisories" do
+      let(:outcomes) { { "rack" => "2.1" } }
+
+      it "leaves it to the ecosystem, passing the version the update moved to through as it is" do
+        advisories = [advisory("rack", "cve/1"), advisory("rack", "cve/2")]
+        update.call(advisories)
+
+        expect(ecosystem.fix_checks).to eq(advisories.map { [Gem::Version.new("2.1"), it] })
+      end
+    end
+
     context "once every gem has been through the publisher" do
       let(:outcomes) { { "rack" => "2.1", "nokogiri" => :unchanged } }
 
@@ -311,7 +324,7 @@ RSpec.describe Secupdater::Update do
       it "lets the publisher tidy up, with the names of every gem that has advisories" do
         update.call([advisory("rack", "cve/1"), advisory("nokogiri", "cve/2")])
 
-        expect(publisher).to have_received(:finish).with(["rack", "nokogiri"])
+        expect(publisher).to have_received(:finish).with(ecosystem, ["rack", "nokogiri"])
       end
 
       it "logs what it tidied up" do
@@ -323,7 +336,7 @@ RSpec.describe Secupdater::Update do
       it "does so even when there are no advisories, so MRs whose fixes have landed get closed" do
         expect(update.call([])).to eq({})
 
-        expect(publisher).to have_received(:finish).with([])
+        expect(publisher).to have_received(:finish).with(ecosystem, [])
       end
     end
 
@@ -458,7 +471,7 @@ RSpec.describe Secupdater::Update do
       it "tells the publisher to tidy up every gem, so their own MRs get closed" do
         update.call(advisories)
 
-        expect(publisher).to have_received(:finish).with(["loofah", "nokogiri", "rails-html-sanitizer"])
+        expect(publisher).to have_received(:finish).with(ecosystem, ["loofah", "nokogiri", "rails-html-sanitizer"])
       end
 
       it "leaves the lockfile as it found it" do
@@ -547,7 +560,7 @@ RSpec.describe Secupdater::Update do
 
       before do
         allow(publisher).to receive(:open_merge_request_count).and_return(open_count)
-        allow(publisher).to receive(:merge_request_open_for?) { |bump| open_merge_requests.include?(bump.dependency.name) }
+        allow(publisher).to receive(:merge_request_open_for?) { |_ecosystem, bump| open_merge_requests.include?(bump.dependency.name) }
       end
 
       def published_names = published.map { it[1].dependency.name }
@@ -612,7 +625,7 @@ RSpec.describe Secupdater::Update do
       end
 
       it "doesn't count updating an open MR towards the cap" do
-        allow(publisher).to receive(:merge_request_open_for?) { |bump| bump.dependency.name == "puma" }
+        allow(publisher).to receive(:merge_request_open_for?) { |_ecosystem, bump| bump.dependency.name == "puma" }
 
         update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
 
@@ -651,7 +664,7 @@ RSpec.describe Secupdater::Update do
       it "still lets the publisher tidy up every gem, including the deferred ones" do
         update.call(%w[rack nokogiri puma].map { advisory(it, "cve/#{it}") })
 
-        expect(publisher).to have_received(:finish).with(%w[rack nokogiri puma])
+        expect(publisher).to have_received(:finish).with(ecosystem, %w[rack nokogiri puma])
       end
 
       context "when an update absorbs others" do

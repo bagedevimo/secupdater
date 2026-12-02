@@ -21,22 +21,21 @@ module Secupdater
       run
     end
 
-    # Called once every dependency has been through #call, with the names of all
-    # the dependencies that have advisories. Returns messages about anything it
+    # Called once every dependency has been through #call, with the ecosystem
+    # and the names of all its dependencies that have advisories, so it only
+    # tidies up that ecosystem's MRs. Returns messages about anything it
     # tidied up.
-    def finish(vulnerable_names) = []
+    def finish(ecosystem, vulnerable_names) = []
 
     # Whether #call would update or replace an MR that's already open for this
     # bump's dependency, rather than add one, so it doesn't count towards a cap
-    # on open MRs
-    def merge_request_open_for?(dependency_bump) = raise NotImplementedError
+    # on open MRs. Takes the ecosystem as it can come before any #call.
+    def merge_request_open_for?(ecosystem, dependency_bump) = raise NotImplementedError
 
     # How many MRs secupdater has open in the project, of any kind
     def open_merge_request_count = raise NotImplementedError
 
-    REFERENCE_PATTERN = %r{\Asecurity/(?<name>.+)-(?<version>[^-]+)\z}
-
-    def reference(dependency_bump = bump) = "security/#{dependency_bump.dependency.name}-#{dependency_bump.to}"
+    def reference(dependency_bump = bump, ecosystem: self.ecosystem) = ecosystem.branch_name(dependency_bump.dependency.name, dependency_bump.to)
 
     def title = "Upgrade #{ecosystem.ecosystem_name} dependency #{bump.dependency.name} to version #{bump.to}"
 

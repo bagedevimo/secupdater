@@ -72,11 +72,12 @@ module Secupdater
 
       # Any open MR for the branch, labelled or not, as that's what #run updates,
       # or an open secupdater MR for another version of the dependency, as
-      # #finish closes it once this one is published
-      def merge_request_open_for?(dependency_bump)
+      # #finish closes it once this one is published. Only the ecosystem's own
+      # branches, as another's dependency can have the same name.
+      def merge_request_open_for?(ecosystem, dependency_bump)
         Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
-          find_merge_requests(http, reference(dependency_bump)).any? { it["state"] == "opened" } ||
-            find_open_secupdater_merge_requests(http).any? { it["source_branch"][REFERENCE_PATTERN, :name] == dependency_bump.dependency.name }
+          find_merge_requests(http, reference(dependency_bump, ecosystem:)).any? { it["state"] == "opened" } ||
+            find_open_secupdater_merge_requests(http).any? { ecosystem.dependency_from_branch(it["source_branch"]) == dependency_bump.dependency.name }
         end
       end
 
@@ -86,16 +87,19 @@ module Secupdater
 
       # Closes open secupdater MRs for a dependency that this run opened or kept a
       # different MR for, or that no longer has any advisories. MRs for
-      # dependencies this run couldn't update are left alone.
-      def finish(vulnerable_names)
+      # dependencies this run couldn't update, or for other ecosystems, are left
+      # alone.
+      def finish(ecosystem, vulnerable_names)
         Net::HTTP.start("gitlab.com", 443, use_ssl: true) do |http|
           find_open_secupdater_merge_requests(http).filter_map do |merge_request|
-            name = merge_request["source_branch"][REFERENCE_PATTERN, :name]
+            name = ecosystem.dependency_from_branch(merge_request["source_branch"])
+            next unless name
+
             current = @current_merge_requests[name]
 
             reason = if current && current != merge_request["iid"]
               "Superseded by !#{current}."
-            elsif name && !vulnerable_names.include?(name)
+            elsif !vulnerable_names.include?(name)
               "#{name} no longer has any security advisories on #{target_branch}, so this is no longer needed."
             end
             next unless reason

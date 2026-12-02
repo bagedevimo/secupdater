@@ -55,6 +55,17 @@ RSpec.describe Secupdater::CLI::Commands::Run do
       end
     end
 
+    context "with --executor=docker and only another runtime's container" do
+      let(:env) { { "SECUPDATER_NODE_CONTAINER" => "node-sidecar" } }
+
+      it "says which variable the ecosystem needs and exits non-zero" do
+        expect_exit(1) { run_cli("--ecosystem=rubygems", "--executor=docker", "audit.json") }
+
+        expect(err.string).to include("SECUPDATER_RUBY_CONTAINER")
+        expect(Secupdater::Runner).not_to have_received(:new)
+      end
+    end
+
     context "with an unknown --executor" do
       it "prints an error naming the bad option and exits non-zero" do
         expect_exit(1) { run_cli("--ecosystem=rubygems", "--executor=podman", "audit.json") }

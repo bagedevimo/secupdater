@@ -31,7 +31,7 @@ module Secupdater
         def call(ecosystem:, advisories:, executor:, verbose:, debug:, max_open_mrs: nil, **)
           log_level = if debug then :debug elsif verbose then :info else :warn end
           max_open_mrs = parse_max_open_mrs(max_open_mrs || ENV.fetch("SECUPDATER_MAX_OPEN_MRS", DEFAULT_MAX_OPEN_MRS.to_s))
-          executor = Executor.resolve(executor, ENV)
+          executor = Executor.resolve(executor, ENV, runtimes: Ecosystem.class_for(ecosystem).runtimes)
           results = Runner.new(ecosystem: ecosystem, log_level: log_level, publisher: publisher, max_open_mrs:, executor:).call(advisories)
 
           exit(1) if results.value?(:failed)

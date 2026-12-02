@@ -6,6 +6,8 @@ RSpec.describe Secupdater::Publisher::Gitlab do
   subject(:gitlab) { described_class.new("access_token", "123", "main", "abc123") }
 
   let(:ecosystem) { Secupdater::Ecosystem::Rubygems.new }
+  # The base class, named like another ecosystem, rather than a subclass that Ecosystem.resolve would find
+  let(:yarn) { Secupdater::Ecosystem.new.tap { allow(it).to receive(:ecosystem_name).and_return("Yarn") } }
   let(:dep) { Secupdater::DependencySpec.new("css_parser", "ruby", Gem::Version.new("1.0.0")) }
   let(:advisories) { [Secupdater::SecurityAdvisory.new("css_parser", "cve/2024-0001", [">= 1.1.0"])] }
   let(:bump) { Secupdater::DependencySpecDiff.new(dep, "1.0.0", "1.1.0") }
@@ -564,7 +566,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
     end
   end
 
-  describe "#merge_request_open_for?(bump)" do
+  describe "#merge_request_open_for?(ecosystem, bump)" do
     let(:open_secupdater_merge_requests) { [] }
 
     let!(:find_open_stub) do
@@ -577,7 +579,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       let(:existing_merge_requests) { [{ iid: 3, state: "closed", labels: ["secupdater"] }, { iid: 7, state: "opened", labels: [] }] }
 
       it "is true" do
-        expect(gitlab.merge_request_open_for?(bump)).to be(true)
+        expect(gitlab.merge_request_open_for?(ecosystem, bump)).to be(true)
         expect(find_mr_stub).to have_been_requested
       end
     end
@@ -586,7 +588,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       let(:open_secupdater_merge_requests) { [{ iid: 4, source_branch: "security/css_parser-1.0.5" }] }
 
       it "is true" do
-        expect(gitlab.merge_request_open_for?(bump)).to be(true)
+        expect(gitlab.merge_request_open_for?(ecosystem, bump)).to be(true)
       end
     end
 
@@ -596,7 +598,30 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       end
 
       it "is false" do
-        expect(gitlab.merge_request_open_for?(bump)).to be(false)
+        expect(gitlab.merge_request_open_for?(ecosystem, bump)).to be(false)
+      end
+    end
+
+    context "with open secupdater MRs only for another ecosystem's dependency of the same name" do
+      let(:open_secupdater_merge_requests) { [{ iid: 4, source_branch: "security/yarn/css_parser-1.0.5" }] }
+
+      it "is false" do
+        expect(gitlab.merge_request_open_for?(ecosystem, bump)).to be(false)
+      end
+    end
+
+    context "for another ecosystem, with open MRs only for a gem of the same name" do
+      let(:open_secupdater_merge_requests) { [{ iid: 4, source_branch: "security/css_parser-1.0.5" }] }
+
+      before do
+        stub_request(:get, "#{project_api}/merge_requests")
+          .with(query: { source_branch: "security/yarn/css_parser-1.1.0", target_branch: "main" }, headers: headers)
+          .to_return(status: 200, body: [].to_json)
+      end
+
+      it "is false, looking for the update's branch in that ecosystem" do
+        expect(gitlab.merge_request_open_for?(yarn, bump)).to be(false)
+        expect(find_mr_stub).not_to have_been_requested
       end
     end
 
@@ -604,7 +629,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       let(:existing_merge_requests) { [{ iid: 3, state: "closed", labels: ["secupdater"] }, { iid: 4, state: "merged", labels: [] }] }
 
       it "is false" do
-        expect(gitlab.merge_request_open_for?(bump)).to be(false)
+        expect(gitlab.merge_request_open_for?(ecosystem, bump)).to be(false)
       end
     end
   end
@@ -621,7 +646,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
     end
   end
 
-  describe "#finish(vulnerable_names)" do
+  describe "#finish(ecosystem, vulnerable_names)" do
     let(:open_secupdater_merge_requests) { [] }
 
     let!(:find_open_stub) do
@@ -648,7 +673,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       before { publish }
 
       it "closes it, saying which MR superseded it" do
-        expect(gitlab.finish(["css_parser"])).to eq(["closed !5 (security/css_parser-1.0.5): Superseded by !9."])
+        expect(gitlab.finish(ecosystem, ["css_parser"])).to eq(["closed !5 (security/css_parser-1.0.5): Superseded by !9."])
 
         expect(a_request(:post, "#{project_api}/merge_requests/5/notes").with(body: { body: "Superseded by !9." })).to have_been_made
         expect(a_request(:put, "#{project_api}/merge_requests/5")).to have_been_made
@@ -676,7 +701,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       end
 
       it "closes it, saying which MR superseded it" do
-        expect(gitlab.finish(["addressable", "css_parser"])).to eq(["closed !4 (security/addressable-2.9.0): Superseded by !9."])
+        expect(gitlab.finish(ecosystem, ["addressable", "css_parser"])).to eq(["closed !4 (security/addressable-2.9.0): Superseded by !9."])
 
         expect(a_request(:put, //)).to have_been_made.once
       end
@@ -686,7 +711,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       let(:open_secupdater_merge_requests) { [{ iid: 4, source_branch: "security/net-ssh-7.3.8" }] }
 
       it "closes it, saying it's no longer needed" do
-        expect(gitlab.finish(["css_parser"])).to eq(
+        expect(gitlab.finish(ecosystem, ["css_parser"])).to eq(
           ["closed !4 (security/net-ssh-7.3.8): net-ssh no longer has any security advisories on main, so this is no longer needed."]
         )
 
@@ -699,10 +724,38 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       let(:open_secupdater_merge_requests) { [{ iid: 4, source_branch: "security/net-ssh-7.3.8" }] }
 
       it "leaves it alone" do
-        expect(gitlab.finish(["net-ssh"])).to eq([])
+        expect(gitlab.finish(ecosystem, ["net-ssh"])).to eq([])
 
         expect(a_request(:put, //)).not_to have_been_made
         expect(a_request(:post, //)).not_to have_been_made
+      end
+    end
+
+    context "MRs for another ecosystem's dependencies" do
+      let(:open_secupdater_merge_requests) do
+        [{ iid: 4, source_branch: "security/yarn/lodash-4.17.21" }, { iid: 5, source_branch: "security/yarn/@babel/core-7.23.2" }]
+      end
+
+      it "leaves them alone, though they have no advisories in this run" do
+        expect(gitlab.finish(ecosystem, ["css_parser"])).to eq([])
+
+        expect(a_request(:put, //)).not_to have_been_made
+        expect(a_request(:post, //)).not_to have_been_made
+      end
+    end
+
+    context "for another ecosystem" do
+      let(:open_secupdater_merge_requests) do
+        [{ iid: 4, source_branch: "security/net-ssh-7.3.8" }, { iid: 5, source_branch: "security/yarn/@babel/core-7.23.2" }]
+      end
+
+      it "closes only that ecosystem's MRs" do
+        expect(gitlab.finish(yarn, ["lodash"])).to eq(
+          ["closed !5 (security/yarn/@babel/core-7.23.2): @babel/core no longer has any security advisories on main, so this is no longer needed."]
+        )
+
+        expect(a_request(:put, "#{project_api}/merge_requests/5")).to have_been_made
+        expect(a_request(:put, //)).to have_been_made.once
       end
     end
 
@@ -712,7 +765,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
       before { publish }
 
       it "leaves it alone" do
-        expect(gitlab.finish(["css_parser"])).to eq([])
+        expect(gitlab.finish(ecosystem, ["css_parser"])).to eq([])
 
         expect(a_request(:put, //)).not_to have_been_made
       end

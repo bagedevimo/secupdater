@@ -168,6 +168,46 @@ RSpec.describe Secupdater::Ecosystem::Rubygems do
     end
   end
 
+  describe "#branch_name(name, version)" do
+    it "is security/<name>-<version>, as before there were other ecosystems" do
+      expect(rubygems.branch_name("css_parser", Gem::Version.new("1.1.0"))).to eq("security/css_parser-1.1.0")
+    end
+  end
+
+  describe "#dependency_from_branch(branch)" do
+    it "gives the gem a branch is for, including ones opened before there were other ecosystems" do
+      {
+        "security/css_parser-1.0.5" => "css_parser",
+        "security/net-ssh-7.3.8" => "net-ssh",
+        "security/css_parser-extra-1.1.0" => "css_parser-extra",
+        "security/rack-2.0" => "rack",
+        "security/nokogiri-1.16.0.rc1" => "nokogiri"
+      }.each do |branch, name|
+        expect(rubygems.dependency_from_branch(branch)).to eq(name), branch
+      end
+    end
+
+    it "is nil for other ecosystems' branches, as gem names never contain /, and anything else" do
+      ["security/yarn/lodash-4.17.21", "security/yarn/@babel/core-7.23.2", "secupdater/ruby-3.4.2", "security/rack"].each do |branch|
+        expect(rubygems.dependency_from_branch(branch)).to be_nil, branch
+      end
+    end
+  end
+
+  describe "#fixes?(version, advisory)" do
+    def advisory(*patched) = Secupdater::SecurityAdvisory.new("css_parser", "cve/2024-0001", patched)
+
+    it "is true when the version satisfies any of the advisory's patched versions" do
+      expect(rubygems.fixes?(Gem::Version.new("1.1.5"), advisory("~> 1.1.4"))).to be(true)
+      expect(rubygems.fixes?("2.0.0", advisory("~> 1.1.4", ">= 2.0.0"))).to be(true)
+    end
+
+    it "is false when it satisfies none of them" do
+      expect(rubygems.fixes?("1.2.0", advisory("~> 1.1.4"))).to be(false)
+      expect(rubygems.fixes?("1.0.0", advisory("~> 7.3, >= 7.3.5", ">= 8.0.0"))).to be(false)
+    end
+  end
+
   describe "#try_update" do
     let(:status) { instance_double(Process::Status, success?: true, exitstatus: 0) }
     let(:original_env) { {} }
