@@ -14,7 +14,7 @@ RSpec.describe Secupdater::Publisher::Gitlab do
   let(:changes) { [Secupdater::FileChange.new("Gemfile.lock", "update", "abc", "xyz")] }
 
   let(:footer) do
-    "---\nOpened by secupdater, which keeps this MR up to date with `main` and sets it to merge once its pipeline passes. " \
+    "---\nOpened by secupdater, which keeps this MR up to date with `main` and, if it needs approval, sets it to merge once it's approved and its pipeline passes. " \
       "Closing it declines css_parser 1.1.0; reopen it or remove its `secupdater` label to have it updated again."
   end
   let(:expected_description) do
@@ -117,6 +117,13 @@ RSpec.describe Secupdater::Publisher::Gitlab do
     stub_request(:get, %r{\A#{project_api}/merge_requests/\d+\z})
       .with(headers: headers)
       .to_return(status: 200, body: merge_request_details.to_json)
+  end
+
+  let(:approvals_required) { 1 }
+  let!(:approvals_stub) do
+    stub_request(:get, %r{\A#{project_api}/merge_requests/\d+/approvals\z})
+      .with(headers: headers)
+      .to_return(status: 200, body: { approvals_required: }.to_json)
   end
 
   let!(:auto_merge_stub) do
@@ -338,6 +345,17 @@ RSpec.describe Secupdater::Publisher::Gitlab do
               expect(a_request(:put, "#{project_api}/merge_requests/7/merge")).to have_been_made
             end
 
+            context "on an MR that needs no approval" do
+              let(:approvals_required) { 0 }
+
+              it "leaves it for someone to merge by hand, as it would merge unreviewed" do
+                expect(publish).to eq([:up_to_date, nil])
+
+                expect(a_request(:get, "#{project_api}/merge_requests/7/approvals")).to have_been_made
+                expect(auto_merge_stub).not_to have_been_requested
+              end
+            end
+
             context "already set to auto-merge" do
               let(:merge_request_details) { super().merge(merge_when_pipeline_succeeds: true) }
 
@@ -375,8 +393,8 @@ RSpec.describe Secupdater::Publisher::Gitlab do
                   .to_return(status: 401, body: '{"message":"401 Unauthorized"}')
               end
 
-              it "fails the update" do
-                expect { publish }.to raise_error(Secupdater::PublishFailed, /401/)
+              it "says so, without failing the update" do
+                expect(publish).to eq([:up_to_date, "security/css_parser-1.1.0: couldn't set !7 to auto-merge, GitLab returned 401: {\"message\":\"401 Unauthorized\"}"])
               end
             end
           end

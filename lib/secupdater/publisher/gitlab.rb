@@ -21,7 +21,7 @@ module Secupdater
       def footer
         <<~MARKDOWN.chomp
           ---
-          Opened by secupdater, which keeps this MR up to date with `#{target_branch}` and sets it to merge once its pipeline passes. \
+          Opened by secupdater, which keeps this MR up to date with `#{target_branch}` and, if it needs approval, sets it to merge once it's approved and its pipeline passes. \
           Closing it declines #{bump.dependency.name} #{bump.to}; reopen it or remove its `#{LABEL}` label to have it updated again.
         MARKDOWN
       end
@@ -159,7 +159,8 @@ module Secupdater
 
       # GitLab doesn't document what auto-merge does without a pipeline, so it
       # is only set once the branch's head commit has a pipeline that can still
-      # pass. Returns a message if GitLab won't set it (e.g. the MR can't merge).
+      # pass. Returns a message if GitLab won't set it (e.g. the MR can't merge,
+      # or the token isn't allowed to merge into the target branch).
       def enable_auto_merge(http, iid)
         merge_request = JSON.parse(request(http, Net::HTTP::Get, "merge_requests/#{iid}").body)
         return if merge_request["merge_when_pipeline_succeeds"] || merge_request["draft"]
@@ -168,12 +169,25 @@ module Secupdater
         return unless pipeline && pipeline["sha"] == merge_request["sha"]
         return if %w[failed canceled skipped].include?(pipeline["status"])
 
+        # Auto-merge then still waits for someone to approve the MR. Without
+        # required approvals it would merge unreviewed, so it's left for
+        # someone to merge by hand.
+        return unless approval_required?(http, iid)
+
         # sha makes GitLab refuse (409) if the branch has moved on since
         data = { auto_merge: true, sha: merge_request["sha"], should_remove_source_branch: true }
-        res = request(http, Net::HTTP::Put, "merge_requests/#{iid}/merge", data, tolerate: [405, 406, 409, 422])
+        # GitLab returns 401, not 403, when the token can't merge into the target branch
+        res = request(http, Net::HTTP::Put, "merge_requests/#{iid}/merge", data, tolerate: [401, 405, 406, 409, 422])
         return if res.is_a?(Net::HTTPSuccess)
 
         "#{reference}: couldn't set !#{iid} to auto-merge, GitLab returned #{res.code}: #{res.body}"
+      end
+
+      # From the MR's approval rules, so it counts rules scoped to the target
+      # branch and code owners as well as the project's own
+      def approval_required?(http, iid)
+        approvals = JSON.parse(request(http, Net::HTTP::Get, "merge_requests/#{iid}/approvals").body)
+        approvals["approvals_required"].to_i.positive?
       end
 
       def close_merge_request(http, iid, reason)
