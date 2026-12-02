@@ -3,6 +3,7 @@ require "secupdater/publisher"
 require "json"
 require "stringio"
 require "tmpdir"
+require "pathname"
 
 module UpdateSpec
   # outcomes: gem name => version try_update moves it to, a hash of gem name => version when the update
@@ -47,6 +48,10 @@ module UpdateSpec
         raise Secupdater::Error, "lockfile is frozen"
       when :unchanged
         []
+      when Pathname # the repo's code swapping the lockfile for a symlink to it
+        File.delete(LOCKFILE)
+        File.symlink(outcome.to_s, LOCKFILE)
+        [Secupdater::FileChange.new(LOCKFILE, "update", "", before)]
       else
         moves = outcome.is_a?(Hash) ? outcome : { name => outcome }
         after = JSON.generate(JSON.parse(before).merge(moves))
@@ -206,6 +211,25 @@ RSpec.describe Secupdater::Update do
 
         expect(ecosystem.attempts).to eq([["rack", :patch]])
         expect(published.length).to eq(1)
+      end
+    end
+
+    context "the update leaves the lockfile a symlink to a file outside the checkout" do
+      around do |example|
+        Dir.mktmpdir do |outside|
+          @target = File.join(outside, "environ")
+          File.write(@target, "SECUPDATER_GITLAB_TOKEN=token")
+          example.run
+        end
+      end
+
+      let(:outcomes) { { "rack" => Pathname.new(@target) } }
+
+      it "stops the run rather than restoring the lockfile through it" do
+        expect { update.call([advisory("rack", "cve/1")]) }.to raise_error(Secupdater::Error, /Gemfile\.lock/)
+
+        expect(File.read(@target)).to eq("SECUPDATER_GITLAB_TOKEN=token")
+        expect(published).to be_empty
       end
     end
 

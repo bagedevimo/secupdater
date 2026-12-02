@@ -214,9 +214,9 @@ module Secupdater
     def restore(file_changes)
       file_changes&.each do |change|
         if change.original_content
-          File.write(change.filename, change.original_content)
+          Checkout.write(change.filename, change.original_content)
         else
-          File.delete(change.filename)
+          Checkout.delete(change.filename)
         end
       end
     end

@@ -4,6 +4,8 @@ require "dry/logger"
 
 require_relative "secupdater/version"
 require_relative "secupdater/cli"
+require_relative "secupdater/checkout"
+require_relative "secupdater/executor"
 require_relative "secupdater/ecosystem"
 require_relative "secupdater/runner"
 require_relative "secupdater/update"

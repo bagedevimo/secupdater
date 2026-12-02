@@ -12,10 +12,17 @@ module Secupdater
 
     def update_levels = [:patch, :minor, :major]
 
-    def self.resolve(name)
+    # Runs anything that executes the repo's code
+    attr_reader :executor
+
+    def initialize(executor: Executor::Local.new)
+      @executor = executor
+    end
+
+    def self.resolve(name, executor: Executor::Local.new)
       klass = self.subclasses.detect { it.ecosystem_name.downcase == name.downcase }
       raise Secupdater::Error, "Unknown ecosystem: #{name}" unless klass
-      klass.new
+      klass.new(executor:)
     end
 
     def try_update(names, level:)
@@ -34,7 +41,7 @@ module Secupdater
     private
 
     def read_manifests
-      manifest_paths.to_h { [it, File.exist?(it) ? File.read(it) : nil] }
+      manifest_paths.to_h { [it, Checkout.read(it)] }
     end
   end
 end

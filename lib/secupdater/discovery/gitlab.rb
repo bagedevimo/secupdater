@@ -21,9 +21,6 @@ module Secupdater
         def to_line = [id, path, default_branch, ruby_version, open_merge_requests, clone_url].join(" ")
       end
 
-      # secupdater uses `it` block parameters
-      MINIMUM_RUBY = Gem::Version.new("3.4")
-
       # As Publisher::Gitlab::LABEL
       LABEL = "secupdater"
 
@@ -70,12 +67,10 @@ module Secupdater
         lockfile = file(http, project, "Gemfile.lock")
         return skip(:info, project, "it has no Gemfile.lock") unless lockfile
 
+        # It picks the image for the container the project's code runs in
         ruby_version = ruby_version(http, project)
         unless ruby_version
           return skip(:warn, project, "its Ruby version can't be found in .tool-versions or .ruby-version")
-        end
-        if Gem::Version.new(ruby_version) < MINIMUM_RUBY
-          return skip(:warn, project, "secupdater needs Ruby #{MINIMUM_RUBY} or later, and it uses #{ruby_version}", ruby_version:)
         end
 
         dir = File.join(output, project["id"].to_s)
@@ -97,9 +92,9 @@ module Secupdater
         end
       end
 
-      def skip(level, project, reason, ruby_version: nil)
+      def skip(level, project, reason)
         logger.public_send(level, "#{project["path_with_namespace"]}: skipped, #{reason}")
-        status(project, "skipped", reason, ruby_version:)
+        status(project, "skipped", reason)
       end
 
       # Returns nil, so skip can return it as discover's "not found"

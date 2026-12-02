@@ -19,15 +19,20 @@ module Secupdater
         option :max_open_mrs, desc: "Most secupdater MRs to have open in the project at once, opening the most severe first " \
           "(default: SECUPDATER_MAX_OPEN_MRS, or #{DEFAULT_MAX_OPEN_MRS})"
 
+        option :executor, values: ["local", "docker"], default: "local",
+          desc: "Where to run commands that execute the repo's code: here, or in a sidecar container named by SECUPDATER_RUBY_CONTAINER " \
+            "that has the repo mounted at the same path, so they can't reach the GitLab token"
+
         option :verbose, type: :boolean, default: false
         option :debug, type: :boolean, default: false
 
         argument :advisories, required: true, desc: "Advisory file generated from (for example) bundle audit --output json"
 
-        def call(ecosystem:, advisories:, verbose:, debug:, max_open_mrs: nil, **)
+        def call(ecosystem:, advisories:, executor:, verbose:, debug:, max_open_mrs: nil, **)
           log_level = if debug then :debug elsif verbose then :info else :warn end
           max_open_mrs = parse_max_open_mrs(max_open_mrs || ENV.fetch("SECUPDATER_MAX_OPEN_MRS", DEFAULT_MAX_OPEN_MRS.to_s))
-          results = Runner.new(ecosystem: ecosystem, log_level: log_level, publisher: publisher, max_open_mrs:).call(advisories)
+          executor = Executor.resolve(executor, ENV)
+          results = Runner.new(ecosystem: ecosystem, log_level: log_level, publisher: publisher, max_open_mrs:, executor:).call(advisories)
 
           exit(1) if results.value?(:failed)
         rescue Secupdater::Error => e
@@ -56,8 +61,13 @@ module Secupdater
         end
 
         # Update branches start from the commit the lockfile was read from, so
-        # their diff is only the bump, even if the target branch has moved on
+        # their diff is only the bump, even if the target branch has moved on.
+        # SECUPDATER_HEAD_COMMIT is for a checkout with no .git: with
+        # --executor=docker the repo's code can write to the checkout, and so
+        # could plant git config that runs when secupdater next runs git.
         def head_commit
+          return ENV["SECUPDATER_HEAD_COMMIT"] if ENV["SECUPDATER_HEAD_COMMIT"]
+
           output, status = Open3.capture2e("git", "rev-parse", "--verify", "HEAD")
           raise Secupdater::Error, "Can't find the current git commit to base updates on: #{output}" unless status.success?
 

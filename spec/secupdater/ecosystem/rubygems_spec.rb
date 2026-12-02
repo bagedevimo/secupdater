@@ -109,6 +109,27 @@ RSpec.describe Secupdater::Ecosystem::Rubygems do
     end
   end
 
+  context "Gemfile.lock replaced with a symlink, e.g. by the repo's code in a sidecar" do
+    around do |example|
+      Dir.mktmpdir do |outside|
+        File.write(File.join(outside, "environ"), lockfile("6.6.6"))
+        File.delete("Gemfile.lock")
+        File.symlink(File.join(outside, "environ"), "Gemfile.lock")
+        example.run
+      end
+    end
+
+    it "won't snapshot it" do
+      expect { rubygems.snapshot }.to raise_error(Secupdater::Error, /Gemfile\.lock/)
+    end
+
+    it "won't return its content as a change, so it can't be committed" do
+      executor = instance_double(Secupdater::Executor::Local, run: ["", instance_double(Process::Status, success?: true, exitstatus: 0)])
+
+      expect { described_class.new(executor:).try_update("css_parser", level: :patch) }.to raise_error(Secupdater::Error, /Gemfile\.lock/)
+    end
+  end
+
   describe "#diff_snapshot" do
     context "one gem bumped, one added, one removed" do
       it "returns a diff for each with from/to" do
@@ -317,6 +338,26 @@ RSpec.describe Secupdater::Ecosystem::Rubygems do
             expect(it.output).to eq(reason)
           end
         end
+      end
+    end
+
+    context "with another executor (e.g. a Docker sidecar)" do
+      subject(:rubygems) { described_class.new(executor:) }
+
+      let(:executor) { instance_double(Secupdater::Executor::Docker) }
+
+      before do
+        allow(Open3).to receive(:capture2e)
+        allow(executor).to receive(:run).and_return(["", status])
+      end
+
+      it "runs gem install and bundle lock with it in the Ruby runtime, with only the env bundle lock needs" do
+        rubygems.try_update("css_parser", level: :patch)
+
+        env = { "BUNDLE_FROZEN" => "false", "BUNDLE_GEMFILE" => File.expand_path("Gemfile"), "BUNDLE_LOCKFILE" => nil }
+        expect(executor).to have_received(:run).with(:ruby, "gem", "install", "bundler", "--version", "2.5.0", "--conservative", "--no-document", env:).ordered
+        expect(executor).to have_received(:run).with(:ruby, "bundle", "_2.5.0_", "lock", "--update", "css_parser", "--conservative", "--patch", "--strict", env:).ordered
+        expect(Open3).not_to have_received(:capture2e)
       end
     end
 
